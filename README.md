@@ -183,6 +183,16 @@ All environment variables are **optional** — the server starts with sensible d
 | `RESPONSE_LIMIT_MAX_SIZE` | `500000` | Max tool response size in bytes (0 = disabled) |
 | `RESPONSE_LIMIT_TOOLS` | _(empty)_ | Comma-separated tool names to limit (empty = all) |
 
+**Events (experimental):**
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ENABLE_EVENTS` | `false` | Serve Gmail, Drive, Calendar and Forms changes as [MCP events](#-events-experimental) clients can subscribe to |
+| `EVENTS_POLL_INTERVAL_SECONDS` | `30` | How long clients wait between polls, and how often an open push stream or webhook subscription reads Google |
+| `EVENTS_WEBHOOKS_ENABLED` | `false` | Let a client subscribe with an `https` URL the server POSTs signed events to (only on a server running with its OAuth provider) |
+| `EVENTS_WEBHOOKS_ALLOW_PRIVATE` | `false` | Allow webhook URLs on private and loopback addresses (local development only) |
+| `EVENTS_WEBHOOKS_CA_FILE` | _(empty)_ | Extra CA certificate to trust when POSTing webhooks, e.g. the mkcert root for a local receiver |
+
 **Gmail Draft Preview Card:**
 
 | Variable | Default | Description |
@@ -600,6 +610,36 @@ way a given host was routed:
 
 > 📚 Full details, including the Code Mode interaction and per-flag behaviour:
 > **[docs/GMAIL_DRAFT_APP.md](docs/GMAIL_DRAFT_APP.md)**
+
+### 📡 Events (experimental)
+
+With `ENABLE_EVENTS=true` the server implements the MCP Events extension ([SEP-3415](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3415)): a client subscribes to an event type and is told what changed, instead of re-running searches.
+
+| Event | Fires when | Subscription arguments |
+|-------|-----------|------------------------|
+| `gmail.message_added` | A message enters the mailbox under a label (`INBOX` by default) | `label`, `sender` (address or domain), `include_content` |
+| `gmail.label_changed` | Labels are added to or removed from a message: read, archived, starred, or labelled by a Gmail filter | `label`, `change` (`added` / `removed`) |
+| `drive.file_changed` | A file is created, edited, renamed, moved, shared, trashed or removed (Docs, Sheets and Slides edits included) | `file_id`, `folder_id`, `mime_type` |
+| `calendar.event_changed` | An event is created, updated or cancelled | `calendar_id` (`primary` by default), `status` |
+| `forms.response_submitted` | A response is submitted or edited | `form_id` (required), `include_answers` |
+
+Every read is made as the subscriber, from Google's own change history (Gmail history, the Drive change feed, Calendar sync tokens, Forms response timestamps). The server stores no events and needs no Pub/Sub topic or watch channel. Clients receive events by poll, by push stream, or, with `EVENTS_WEBHOOKS_ENABLED=true`, as signed POSTs to a URL of theirs.
+
+```python
+from fastmcp import Client
+from fastmcp_events import EventsClientExtension, list_events, subscribe_events
+
+async with Client("https://localhost:8002/mcp", auth=TOKEN, extensions=[EventsClientExtension()]) as client:
+    print([event.name for event in await list_events(client)])
+    async for event in subscribe_events(client, "gmail.label_changed", {"label": "Label_42", "change": "added"}):
+        print(event.event_id, event.data)
+```
+
+Good to know:
+- Events need a client that implements the extension and a modern (2026-07-28) MCP connection. Claude clients do not subscribe to events yet; the FastMCP client, ChatGPT (webhook) and a few others do.
+- An event read goes straight to Google and does not pass through the tool middleware, so privacy masking, payment gating and per-session tool toggles do not apply to it.
+- Under the shared `MCP_API_KEY` a subscription reads the server's authenticated account, as a tool does when `user_google_email` is omitted. With OAuth or a per-user key it reads that user's account only.
+- Webhook subscriptions are kept in memory: they are lost on restart, and clients renew them at least hourly anyway.
 
 ### 🔗 URL-Based Service Filtering (HTTP Transport)
 

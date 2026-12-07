@@ -222,19 +222,6 @@ wheels = [
 ]
 
 [[package]]
-name = "authlib"
-version = "1.9.5"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "cryptography" },
-    { name = "joserfc" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/04/96/6e7ed72bb49762a9b65d51c4cb235d793f0485cd8d6f7e9404ce955a4808/authlib-1.9.5.tar.gz", hash = "sha256:3f031d5e9b6486089e91e8f7f1b68f36275f3151c66460d650fc90d420545fd7", size = 183564, upload-time = "2026-11-05T16:13:18.409Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/58/d7/d384e7a639dd1d018767ba0fe39601b61cded066bb7af38db31ec998252d/authlib-1.9.5-py2.py3-none-any.whl", hash = "sha256:e32a63e3d869196b61816b2602231862179a2ffc29358c009d1f022c8b86a8b2", size = 267074, upload-time = "2026-11-05T16:13:16.766Z" },
-]
-
-[[package]]
 name = "backoff"
 version = "2.2.1"
 source = { registry = "https://pypi.org/simple" }
@@ -882,14 +869,14 @@ wheels = [
 
 [[package]]
 name = "fastmcp"
-version = "4.2.3"
+version = "4.2.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastmcp-slim", extra = ["client", "server"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4a/32/f9ac18813cedafca75a3942e8ccb31fa59b7774df21a290c4680c0fd311f/fastmcp-4.2.3.tar.gz", hash = "sha256:0c9d1739d59e89506489bea589dec6193d204ab86e9739333d6bb46c13476477", size = 41531801, upload-time = "2026-11-20T04:17:13.883Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bb/0d/19b3f245abb0f7024a471c29df7cc0ba539ced74b39b45764f8d3861f58d/fastmcp-4.2.7.tar.gz", hash = "sha256:df6757b7612dde81fe06f0744931f3b5f5b06e6e1fe9f3ce0aabeee2ec2ca562", size = 42015086, upload-time = "2026-12-04T18:16:26.895Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0f/58/822329b5537fa069605c2210a57b17e4ffba34d447698927662a6be11633/fastmcp-4.2.3-py3-none-any.whl", hash = "sha256:82fde5c1db2a6d865015726b15502a2657205e4549295dc1357fcb7b1c521a4d", size = 8246, upload-time = "2026-11-20T04:17:11.876Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/ae/b659133345d1214a274b1fb71137046a2b89d9b3fad5f5b6978045a811ab/fastmcp-4.2.7-py3-none-any.whl", hash = "sha256:551864d5ab78301a4d1c06260a1547c7d3460445af69f9ed0e881d8baad30aad", size = 8262, upload-time = "2026-12-04T18:16:24.634Z" },
 ]
 
 [package.optional-dependencies]
@@ -902,13 +889,28 @@ apps = [
 code-mode = [
     { name = "fastmcp-slim", extra = ["code-mode"] },
 ]
+events = [
+    { name = "fastmcp-events" },
+]
 tasks = [
     { name = "fastmcp-tasks" },
 ]
 
 [[package]]
+name = "fastmcp-events"
+version = "4.2.7"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "fastmcp-slim", extra = ["mcp"] },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/54/5d/e14a40188f04f9d8df82812614d658d7f732a9a9a148fee9bfa910d816b0/fastmcp_events-4.2.7.tar.gz", hash = "sha256:c18fb575d9b180843b82d31f8882cac4485c4354cb2492dbb283890b2a08c9f3", size = 43025, upload-time = "2026-12-04T18:15:21.108Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ef/cb/44621a46e5f9f979cffa0633e8bf0db23b738ead8e78456379ad14dea9bf/fastmcp_events-4.2.7-py3-none-any.whl", hash = "sha256:1c5778240694b28ff5d4d7c4d334ce210c28b92d0f5dbc22e80bd59169b73588", size = 50831, upload-time = "2026-12-04T18:15:20.035Z" },
+]
+
+[[package]]
 name = "fastmcp-slim"
-version = "4.2.3"
+version = "4.2.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mcp-types" },
@@ -919,9 +921,9 @@ dependencies = [
     { name = "rich" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/28/0d/ed5949b0431463676675b3654697bc1b01136f3c454cd727592702ca6be3/fastmcp_slim-4.2.3.tar.gz", hash = "sha256:9037cd8c0a2804152102f559f8f6a9c615377b6aeb9d2b6a466c0afe9df5839b", size = 809653, upload-time = "2026-11-20T04:16:49.447Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/49/f7/b6e936d6dabf86a6bba500bcc117de6eea08ae1e50c1fba4b5cdc49bd7d9/fastmcp_slim-4.2.7.tar.gz", hash = "sha256:4aedcf70593df8d8a19deadb2694d249e99fc8349c26ab0d90c9ef80518eab9c", size = 840344, upload-time = "2026-12-04T18:14:55.456Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/20/19/9ff6c72fbb1775d1a23547d907edf84c3cb09eba7f2437e49d77a41177c9/fastmcp_slim-4.2.3-py3-none-any.whl", hash = "sha256:6d68766ad18d5966230d7216c1e070325ffc547a3c8bc49172174f6c42ea617d", size = 997422, upload-time = "2026-11-20T04:16:47.792Z" },
+    { url = "https://files.pythonhosted.org/packages/09/13/8abd4c32f4cc2cda25b0d48414e20ccb70662489857a58afb02e73912317/fastmcp_slim-4.2.7-py3-none-any.whl", hash = "sha256:0b9268d1c30834f19eca4551d01a1ab84589fe8d128232d6c052dcf33a948737", size = 1030261, upload-time = "2026-12-04T18:14:53.947Z" },
 ]
 
 [package.optional-dependencies]
@@ -933,7 +935,6 @@ apps = [
     { name = "prefab-ui" },
 ]
 client = [
-    { name = "authlib" },
     { name = "exceptiongroup" },
     { name = "httpx2" },
     { name = "mcp" },
@@ -944,8 +945,14 @@ client = [
 code-mode = [
     { name = "pydantic-monty" },
 ]
+mcp = [
+    { name = "exceptiongroup" },
+    { name = "httpx2" },
+    { name = "mcp" },
+    { name = "opentelemetry-api" },
+    { name = "starlette" },
+]
 server = [
-    { name = "authlib" },
     { name = "certifi" },
     { name = "cyclopts" },
     { name = "exceptiongroup" },
@@ -972,7 +979,7 @@ server = [
 
 [[package]]
 name = "fastmcp-tasks"
-version = "4.2.3"
+version = "4.2.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
@@ -980,9 +987,9 @@ dependencies = [
     { name = "pydocket" },
     { name = "redis" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/12/bb/a0adb3bdedb27e119838275822b6eeede9fb388a1f4b29e6ff64424a98da/fastmcp_tasks-4.2.3.tar.gz", hash = "sha256:c3d60ed5b9330513349c01aac81e037deba842581b90d0dcb3940ee212989e53", size = 57976, upload-time = "2026-11-20T04:17:09.388Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6c/2b/96ce19186e010e8fe6424e754775410981e88ff67a1d761017d1bfa42451/fastmcp_tasks-4.2.7.tar.gz", hash = "sha256:40528cff58d79c642f2579e7f419c172f19c9edd4d50635786994077690ff957", size = 58952, upload-time = "2026-12-04T18:15:24.875Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ef/2d/488085d47b07b475ba3a72b350b658fde5cbd75dd5f0be14b328a48b06af/fastmcp_tasks-4.2.3-py3-none-any.whl", hash = "sha256:04dc0ca8e01ffa3ba5778ddb462c383b80bcb815d017ce26b6bde91b202c99f9", size = 69050, upload-time = "2026-11-20T04:17:08.523Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/9d/06190b85e865212958dd9f77123468d405a9b639e23ed9b27439d1d082cd/fastmcp_tasks-4.2.7-py3-none-any.whl", hash = "sha256:6d3a9e86c0d7ce65ba0ddff141d2f8402c0c8a86bd0c26eec3e1748a964fd596", size = 69994, upload-time = "2026-12-04T18:15:23.831Z" },
 ]
 
 [[package]]
@@ -1156,7 +1163,7 @@ wheels = [
 
 [[package]]
 name = "google-workspace-unlimited"
-version = "3.6.3"
+version = "3.7.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiodebug" },
@@ -1167,7 +1174,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "fastembed" },
-    { name = "fastmcp", extra = ["anthropic", "apps", "code-mode", "tasks"] },
+    { name = "fastmcp", extra = ["anthropic", "apps", "code-mode", "events", "tasks"] },
     { name = "google-api-python-client" },
     { name = "google-auth-httplib2" },
     { name = "google-auth-oauthlib" },
@@ -1237,7 +1244,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=46.0.5" },
     { name = "fastapi", specifier = ">=0.133.0" },
     { name = "fastembed", specifier = ">=0.7.2" },
-    { name = "fastmcp", extras = ["anthropic", "tasks", "code-mode", "apps"], specifier = "==4.2.3" },
+    { name = "fastmcp", extras = ["anthropic", "tasks", "code-mode", "apps", "events"], specifier = "==4.2.7" },
     { name = "google-api-python-client", specifier = ">=2.168.0" },
     { name = "google-auth-httplib2", specifier = ">=0.2.0" },
     { name = "google-auth-oauthlib", specifier = ">=1.2.2" },
