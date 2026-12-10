@@ -6,19 +6,26 @@ what happened after it, as the subscriber, and hands back the id to ask from
 next time. Nothing is stored here, and no Pub/Sub topic or ``users.watch`` has
 to be created or renewed.
 
-Two event types:
+One event type, ``gmail.message_added``: a message came under a label. The
+label is the criterion for what counts as an event, and it is the subscriber's
+to choose, by name or by ID. ``INBOX`` (the default) makes it "mail arrived";
+a user label such as "Kids Medical" makes it "mail about that". A message
+comes under a label in two ways, and both are events:
 
-- ``gmail.message_added`` — a message entered the mailbox. Subscribing to a
-  label (``INBOX`` by default) is what makes it "mail arrived".
-- ``gmail.label_changed`` — labels were put on or taken off a message: read,
-  archived, starred, or a user label applied by a Gmail filter. That last one
-  is the general-purpose trigger: let Gmail's own filters do the matching, and
-  subscribe to the label they apply.
+- it arrives already carrying the label (``INBOX``, ``SENT``, or a user label
+  put on by a Gmail filter at delivery);
+- it was in the mailbox and is given the label afterwards, by hand, by a tool
+  or by an agent that sorts mail.
+
+A label being renamed, recoloured or taken off a message is not an event.
 
 Known gaps: Gmail keeps roughly a week of history, so an older cursor restarts
-from now with ``truncated``. History records carry no timestamp, so
-``gmail.label_changed`` cannot honour a client's ``max_age_ms``. One history
-record is never split, so a batch can run a few events over ``max_events``.
+from now with ``truncated``. History records carry no timestamp, so a message
+labelled after it arrived is stamped with the time it was read, and a client's
+``max_age_ms`` is not applied to it. One history record is never split, so a
+batch can run a few events over ``max_events``. A label is looked up on every
+poll (one ``labels.list``), so a subscription by name ends if the label is
+renamed; one by ID does not.
 
     The mailbox keeps a ledger of its days;
     we only had to learn to turn the page.
@@ -51,8 +58,11 @@ if TYPE_CHECKING:
 _HISTORY_PAGE = 500
 
 _LABEL_HELP = (
-    "A Gmail label ID: a system label such as INBOX, SENT, UNREAD or STARRED, "
-    "or a user label's ID from list_gmail_labels."
+    "The Gmail label a message must come under to be an event: a label's name "
+    "as Gmail shows it ('Kids Medical', 'Family/School'; case is ignored), a "
+    "system label (INBOX, SENT, STARRED, UNREAD) or a label ID from "
+    "list_gmail_labels. An ID keeps working if the label is renamed. "
+    "Null for every new message, whatever its labels."
 )
 
 
@@ -67,10 +77,13 @@ def _sent_by(address: Optional[str], wanted: str) -> bool:
 
 
 class GmailMessageAdded(BaseModel):
-    """A message entered the mailbox carrying the subscribed label: received (INBOX), sent (SENT) or saved as a draft (DRAFT)."""
+    """A message came under the subscribed label (INBOX by default; any label by name or ID, such as 'Kids Medical'): it arrived carrying it, or it was already in the mailbox and was given it."""
 
     message_id: str
     thread_id: str
+    reason: Literal["arrived", "labelled"] = Field(
+        description="arrived: new to the mailbox. labelled: already there, and just given the subscribed label."
+    )
     label_ids: list[str] = Field(description="The message's labels when it was read")
     sender: Optional[str] = Field(description="Address in the From header, lowercased")
     sender_name: Optional[str] = Field(description="Display name in the From header")
@@ -80,10 +93,7 @@ class GmailMessageAdded(BaseModel):
 
     def for_subscription(
         self,
-        label: Annotated[
-            Optional[str],
-            Field(description=_LABEL_HELP + " Null for messages under any label."),
-        ] = "INBOX",
+        label: Annotated[Optional[str], Field(description=_LABEL_HELP)] = "INBOX",
         sender: Annotated[
             Optional[str],
             Field(
@@ -97,7 +107,7 @@ class GmailMessageAdded(BaseModel):
             ),
         ] = True,
     ) -> GmailMessageAdded | None:
-        # ``label`` is applied by Gmail itself (history.list labelId).
+        # ``label`` is applied by the reader, which asks Gmail for that label only.
         if sender is not None and not _sent_by(self.sender, sender):
             return None
         if not include_content:
@@ -109,34 +119,6 @@ class GmailMessageAdded(BaseModel):
                     "snippet": None,
                 }
             )
-        return self
-
-
-class GmailLabelChanged(BaseModel):
-    """Labels were added to or removed from a message: marked read or unread, archived, starred, or given a user label by hand or by a Gmail filter."""
-
-    message_id: str
-    thread_id: str
-    change: Literal["added", "removed"]
-    changed_label_ids: list[str] = Field(description="The labels added or removed")
-    label_ids: list[str] = Field(description="The message's labels after the change")
-    history_id: str = Field(description="Gmail history record this came from")
-
-    def for_subscription(
-        self,
-        label: Annotated[
-            Optional[str],
-            Field(description=_LABEL_HELP + " Null for changes to any label."),
-        ] = None,
-        change: Annotated[
-            Optional[Literal["added", "removed"]],
-            Field(description="Only additions or only removals. Null for both."),
-        ] = None,
-    ) -> GmailLabelChanged | None:
-        if label is not None and label not in self.changed_label_ids:
-            return None
-        if change is not None and self.change != change:
-            return None
         return self
 
 
@@ -216,16 +198,54 @@ async def _read_history(
             return read
 
 
-def _messages_added(record: dict[str, Any]) -> list[dict[str, Any]]:
-    return [added["message"] for added in record.get("messagesAdded", [])]
+async def _label_id(service: Any, label: str) -> str:
+    """The ID of the label a subscription names, by ID or by name.
+
+    Gmail's own list is the only authority on what is a label, so it is asked
+    every time: nothing here guesses from the shape of the string.
+    """
+    from fastmcp_events._constants import NOT_FOUND
+    from mcp.shared.exceptions import MCPError
+
+    try:
+        listed = await execute_google_api(service.users().labels().list(userId="me"))
+    except HttpError as exc:
+        raise upstream_error(exc, "the Gmail labels") from exc
+    labels = listed.get("labels", [])
+    wanted = label.strip()
+    by_id = {entry["id"] for entry in labels}
+    if wanted in by_id:
+        return wanted
+    by_name = {entry.get("name", "").casefold(): entry["id"] for entry in labels}
+    if wanted.casefold() in by_name:
+        return by_name[wanted.casefold()]
+    raise MCPError(
+        code=NOT_FOUND,
+        message=f"This mailbox has no Gmail label {label!r}. Use a label's full name "
+        "(a nested one is 'Parent/Child') or its ID from list_gmail_labels.",
+    )
 
 
-def _label_changes(record: dict[str, Any]) -> list[dict[str, Any]]:
-    return [
-        {"change": change, "message": entry["message"], "labels": entry["labelIds"]}
-        for key, change in (("labelsAdded", "added"), ("labelsRemoved", "removed"))
-        for entry in record.get(key, [])
-    ]
+def _coming_under(
+    label_id: Optional[str],
+) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
+    """What in a history record put a message under *label_id* (None: any new message)."""
+
+    def changes(record: dict[str, Any]) -> list[dict[str, Any]]:
+        arrived = [
+            {"reason": "arrived", "message": added["message"]}
+            for added in record.get("messagesAdded", [])
+        ]
+        # Gmail returns every label added to a message that has the subscribed
+        # one; only the subscribed label being added is the event.
+        labelled = [
+            {"reason": "labelled", "message": entry["message"]}
+            for entry in record.get("labelsAdded", [])
+            if label_id in entry.get("labelIds", [])
+        ]
+        return arrived + labelled
+
+    return changes
 
 
 async def _describe(service: Any, message_id: str) -> dict[str, Any]:
@@ -270,19 +290,24 @@ def setup_gmail_events(events: "EventsExtension") -> None:
     from fastmcp_events import Event, EventBatch
 
     events.event("gmail.message_added")(GmailMessageAdded)
-    events.event("gmail.label_changed")(GmailLabelChanged)
 
     @events.reader(GmailMessageAdded)
     async def read_messages_added(poll: "EventPoll") -> "EventBatch":
         service = await google_service("gmail")
+        # Looked up before the first cursor is handed out, so subscribing to a
+        # label the mailbox does not have fails at once and not silently.
+        label = poll.arguments.get("label")
+        label_id = await _label_id(service, label) if label else None
         if poll.cursor is None:
             return EventBatch(cursor=await _mailbox_position(service))
         read = await _read_history(
             service,
             poll,
-            history_types=["messageAdded"],
-            label_id=poll.arguments.get("label"),
-            changes_of=_messages_added,
+            history_types=(
+                ["messageAdded", "labelAdded"] if label_id else ["messageAdded"]
+            ),
+            label_id=label_id,
+            changes_of=_coming_under(label_id),
         )
         # Sender, subject and date cost one more request per message; skip it
         # for a subscription that neither filters on them nor receives them.
@@ -292,9 +317,13 @@ def setup_gmail_events(events: "EventsExtension") -> None:
         floor = age_floor(poll)
         out: list[Event] = []
         truncated = read.truncated
-        for record_id, message in read.changes:
+        for record_id, change in read.changes:
+            message, reason = change["message"], change["reason"]
             detail = await _describe(service, message["id"]) if describe else {}
-            timestamp = detail.get("timestamp")
+            # A message's date is when it arrived, which says nothing about
+            # when an older message was labelled: that event is left undated,
+            # and the extension stamps it with the time of this read.
+            timestamp = detail.get("timestamp") if reason == "arrived" else None
             if floor and timestamp and timestamp < floor:
                 truncated = True
                 continue
@@ -303,6 +332,7 @@ def setup_gmail_events(events: "EventsExtension") -> None:
                     data={
                         "message_id": message["id"],
                         "thread_id": message.get("threadId", message["id"]),
+                        "reason": reason,
                         "label_ids": detail.get("label_ids")
                         or message.get("labelIds", []),
                         "sender": detail.get("sender"),
@@ -311,7 +341,7 @@ def setup_gmail_events(events: "EventsExtension") -> None:
                         "snippet": detail.get("snippet"),
                         "history_id": record_id,
                     },
-                    event_id=f"{record_id}:{message['id']}:added",
+                    event_id=f"{record_id}:{message['id']}:{reason}",
                     timestamp=timestamp,
                 )
             )
@@ -320,46 +350,4 @@ def setup_gmail_events(events: "EventsExtension") -> None:
             cursor=read.cursor,
             has_more=read.has_more,
             truncated=truncated,
-        )
-
-    @events.reader(GmailLabelChanged)
-    async def read_label_changes(poll: "EventPoll") -> "EventBatch":
-        service = await google_service("gmail")
-        if poll.cursor is None:
-            return EventBatch(cursor=await _mailbox_position(service))
-        wanted = poll.arguments.get("change")
-        read = await _read_history(
-            service,
-            poll,
-            history_types=(
-                [f"label{wanted.capitalize()}"]
-                if wanted
-                else ["labelAdded", "labelRemoved"]
-            ),
-            # Not narrowed by label upstream: history.list matches a message's
-            # labels, and a message a label was just taken off no longer has it.
-            label_id=None,
-            changes_of=_label_changes,
-        )
-        out = [
-            Event(
-                data={
-                    "message_id": change["message"]["id"],
-                    "thread_id": change["message"].get(
-                        "threadId", change["message"]["id"]
-                    ),
-                    "change": change["change"],
-                    "changed_label_ids": change["labels"],
-                    "label_ids": change["message"].get("labelIds", []),
-                    "history_id": record_id,
-                },
-                event_id=f"{record_id}:{change['message']['id']}:{change['change']}",
-            )
-            for record_id, change in read.changes
-        ]
-        return EventBatch(
-            events=out,
-            cursor=read.cursor,
-            has_more=read.has_more,
-            truncated=read.truncated,
         )

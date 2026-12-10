@@ -133,7 +133,6 @@ async def test_every_service_lists_its_event_types(serve):
 
     assert set(offered) == {
         "gmail.message_added",
-        "gmail.label_changed",
         "drive.file_changed",
         "calendar.event_changed",
         "forms.response_submitted",
@@ -222,10 +221,20 @@ def _mailbox(history: dict[str, Any], *, messages: dict[str, dict] | None = None
     return FakeGoogle(
         {
             "users.getProfile": lambda userId: {"historyId": "900"},
+            "users.labels.list": lambda userId: _LABELS,
             "users.history.list": lambda **kwargs: history,
             "users.messages.get": get_message,
         }
     )
+
+
+_LABELS = {
+    "labels": [
+        {"id": "INBOX", "name": "INBOX", "type": "system"},
+        {"id": "STARRED", "name": "STARRED", "type": "system"},
+        {"id": "Label_7", "name": "Kids Medical", "type": "user"},
+    ]
+}
 
 
 _INVOICE = {
@@ -266,11 +275,12 @@ async def test_new_mail_is_read_from_history_after_the_cursor(serve):
 
     (asked,) = google.asked("users.history.list")
     assert asked["startHistoryId"] == "100"
-    assert asked["historyTypes"] == ["messageAdded"]
+    assert asked["historyTypes"] == ["messageAdded", "labelAdded"]
     assert asked["labelId"] == "INBOX"  # the label is Gmail's filter to apply
     assert batch.cursor == "120" and not batch.has_more
     invoice, gone = batch.events
-    assert invoice.event_id == "101:m1:added"
+    assert invoice.event_id == "101:m1:arrived"
+    assert invoice.data["reason"] == "arrived"
     assert invoice.data["sender"] == "billing@example.com"
     assert invoice.data["sender_name"] == "Billing Team"
     assert invoice.data["subject"] == "Invoice 42"
@@ -307,7 +317,10 @@ async def test_mail_without_content_costs_no_extra_requests(serve):
         )
 
     assert google.asked("users.messages.get") == []
-    assert google.asked("users.history.list")[0]["labelId"] is None
+    # No label to come under: new messages only, and no label to look up.
+    (asked,) = google.asked("users.history.list")
+    assert (asked["labelId"], asked["historyTypes"]) == (None, ["messageAdded"])
+    assert google.asked("users.labels.list") == []
     assert [event.data["subject"] for event in batch.events] == [None, None]
 
 
@@ -336,50 +349,82 @@ async def test_a_cursor_gmail_has_forgotten_restarts_and_says_so(serve):
     assert batch.truncated and batch.events == [] and batch.cursor == "900"
 
 
-_LABELLED = {
+# Label_7 is "Kids Medical". m3 arrives with it (a Gmail filter put it on); m1
+# was already in the mailbox, is starred, and is then filed under it by hand.
+_FILED_M1 = {"id": "m1", "threadId": "t1", "labelIds": ["Label_7", "STARRED"]}
+_FILED = {
     "historyId": "210",
     "history": [
         {
             "id": "201",
-            "labelsAdded": [
-                {
-                    "message": {"id": "m1", "threadId": "t1", "labelIds": ["Label_7"]},
-                    "labelIds": ["Label_7"],
-                }
+            "messagesAdded": [
+                {"message": {"id": "m3", "threadId": "t3", "labelIds": ["Label_7"]}}
             ],
-            "labelsRemoved": [
-                {
-                    "message": {"id": "m1", "threadId": "t1", "labelIds": ["Label_7"]},
-                    "labelIds": ["UNREAD"],
-                }
-            ],
-        }
+        },
+        {
+            "id": "204",
+            "labelsAdded": [{"message": _FILED_M1, "labelIds": ["STARRED"]}],
+            "labelsRemoved": [{"message": _FILED_M1, "labelIds": ["UNREAD"]}],
+        },
+        {"id": "205", "labelsAdded": [{"message": _FILED_M1, "labelIds": ["Label_7"]}]},
     ],
 }
 
 
-async def test_label_changes_are_narrowed_by_label_and_direction(serve):
-    google = _mailbox(_LABELLED)
+@pytest.mark.parametrize("label", ["Kids Medical", "kids medical", "Label_7"])
+async def test_a_label_is_the_criterion_by_name_or_by_id(serve, label):
+    google = _mailbox(_FILED, messages={"m1": _INVOICE})
 
     async with serve(google) as client:
-        everything = await poll_events_mcp(client, "gmail.label_changed", cursor="200")
-        filed = await poll_events_mcp(
-            client, "gmail.label_changed", {"label": "Label_7"}, cursor="200"
-        )
-        read = await poll_events_mcp(
-            client, "gmail.label_changed", {"change": "removed"}, cursor="200"
+        first = await poll_events_mcp(client, "gmail.message_added", {"label": label})
+        batch = await poll_events_mcp(
+            client, "gmail.message_added", {"label": label}, cursor=first.cursor
         )
 
-    assert [e.event_id for e in everything.events] == [
-        "201:m1:added",
-        "201:m1:removed",
+    (asked,) = google.asked("users.history.list")
+    assert asked["labelId"] == "Label_7"
+    assert asked["historyTypes"] == ["messageAdded", "labelAdded"]
+    # Arriving with the label and being given it later are both events; the
+    # star and the read mark on a message that has the label are not.
+    assert [event.event_id for event in batch.events] == [
+        "201:m3:arrived",
+        "205:m1:labelled",
     ]
-    assert [e.data["change"] for e in filed.events] == ["added"]
-    assert [e.data["changed_label_ids"] for e in read.events] == [["UNREAD"]]
-    both, _, removed_only = google.asked("users.history.list")
-    assert both["historyTypes"] == ["labelAdded", "labelRemoved"]
-    assert removed_only["historyTypes"] == ["labelRemoved"]
-    assert both["labelId"] is None  # a removed label is no longer on the message
+    filed = batch.events[1]
+    assert filed.data["reason"] == "labelled"
+    assert filed.data["subject"] == "Invoice 42"
+    assert filed.data["label_ids"] == ["INBOX", "UNREAD"]
+
+
+async def test_an_old_message_newly_labelled_is_not_too_old(serve):
+    # A message's date is its arrival, so max_age_ms drops old arrivals (m3)
+    # but cannot be held against a message that was labelled just now (m1).
+    google = _mailbox(_FILED, messages={"m1": _INVOICE, "m3": _INVOICE})
+
+    async with serve(google) as client:
+        batch = await poll_events_mcp(
+            client,
+            "gmail.message_added",
+            {"label": "Kids Medical"},
+            cursor="200",
+            max_age_ms=60_000,
+        )
+
+    assert [event.event_id for event in batch.events] == ["205:m1:labelled"]
+    # Undated by the reader, so the extension stamps it with the time of the read.
+    assert batch.events[0].timestamp > "2026-12-10"
+    assert batch.truncated
+
+
+async def test_a_label_the_mailbox_does_not_have_ends_the_subscription(serve):
+    google = _mailbox(_FILED)
+
+    async with serve(google) as client:
+        with pytest.raises(MCPError) as missing:
+            await poll_events_mcp(client, "gmail.message_added", {"label": "Dental"})
+
+    assert missing.value.code == NOT_FOUND
+    assert google.asked("users.getProfile") == []  # no cursor was handed out
 
 
 # ---------------------------------------------------------------------------

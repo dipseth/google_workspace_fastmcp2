@@ -617,8 +617,7 @@ With `ENABLE_EVENTS=true` the server implements the MCP Events extension ([SEP-3
 
 | Event | Fires when | Subscription arguments |
 |-------|-----------|------------------------|
-| `gmail.message_added` | A message enters the mailbox under a label (`INBOX` by default) | `label`, `sender` (address or domain), `include_content` |
-| `gmail.label_changed` | Labels are added to or removed from a message: read, archived, starred, or labelled by a Gmail filter | `label`, `change` (`added` / `removed`) |
+| `gmail.message_added` | A message comes under a label (`INBOX` by default): it arrives carrying it, or is given it later by hand, a filter or an agent | `label` (name or ID, e.g. `Kids Medical`), `sender` (address or domain), `include_content` |
 | `drive.file_changed` | A file is created, edited, renamed, moved, shared, trashed or removed (Docs, Sheets and Slides edits included) | `file_id`, `folder_id`, `mime_type` |
 | `calendar.event_changed` | An event is created, updated or cancelled | `calendar_id` (`primary` by default), `status` |
 | `forms.response_submitted` | A response is submitted or edited | `form_id` (required), `include_answers` |
@@ -631,8 +630,9 @@ from fastmcp_events import EventsClientExtension, list_events, subscribe_events
 
 async with Client("https://localhost:8002/mcp", auth=TOKEN, extensions=[EventsClientExtension()]) as client:
     print([event.name for event in await list_events(client)])
-    async for event in subscribe_events(client, "gmail.label_changed", {"label": "Label_42", "change": "added"}):
-        print(event.event_id, event.data)
+    # The label is the criterion: every email filed under "Kids Medical" is an event.
+    async for event in subscribe_events(client, "gmail.message_added", {"label": "Kids Medical"}):
+        print(event.event_id, event.data["reason"], event.data["subject"])
 ```
 
 Good to know:
