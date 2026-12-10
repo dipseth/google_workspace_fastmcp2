@@ -390,6 +390,37 @@ class Settings(BaseSettings):
         json_schema_extra={"env": "ENABLE_APP_PROVIDERS"},
     )
 
+    # Events (SEP-3415, io.modelcontextprotocol/events). Off by default: the
+    # fastmcp-events API is experimental, and an event read goes straight to
+    # Google as the subscriber, past the tool middleware (privacy masking,
+    # payment gating, per-session tool toggles).
+    enable_events: bool = Field(
+        default=False,
+        description="Serve Gmail, Drive, Calendar and Forms changes as MCP events clients can subscribe to",
+        json_schema_extra={"env": "ENABLE_EVENTS"},
+    )
+    events_poll_interval_seconds: int = Field(
+        default=30,
+        ge=5,
+        description="How long clients are told to wait between polls; also how often an open push stream or webhook subscription reads Google",
+        json_schema_extra={"env": "EVENTS_POLL_INTERVAL_SECONDS"},
+    )
+    events_webhooks_enabled: bool = Field(
+        default=False,
+        description="Let a client subscribe with an https URL the server POSTs signed events to. Needs an auth provider.",
+        json_schema_extra={"env": "EVENTS_WEBHOOKS_ENABLED"},
+    )
+    events_webhooks_allow_private: bool = Field(
+        default=False,
+        description="Allow webhook URLs on private and loopback addresses (local development only)",
+        json_schema_extra={"env": "EVENTS_WEBHOOKS_ALLOW_PRIVATE"},
+    )
+    events_webhooks_ca_file: str = Field(
+        default="",
+        description="Extra CA certificate to trust when POSTing webhooks, e.g. the mkcert root for a local receiver",
+        json_schema_extra={"env": "EVENTS_WEBHOOKS_CA_FILE"},
+    )
+
     # Multi-Dimensional Search (Horizon 1 — RIC-TRM)
     # When enabled, callers use search_hybrid_multidim (multiplicative cross-dim scoring)
     # instead of search_hybrid (RRF rank fusion). POC validated: +9.5% Top-1 accuracy.

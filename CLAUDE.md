@@ -27,9 +27,19 @@
 
 ## FastMCP pin
 
-- FastMCP is pinned exactly (`fastmcp[...]==4.2.3`); it pins `fastmcp-slim` and `fastmcp-tasks` to the same version itself. Don't release with a prerelease pin: uv and uvx accept a prerelease only for a package the installer names, so 3.5.0 and 3.6.0 (pinned to `4.2.0a4`) could not be resolved from PyPI and a plain `uvx google-workspace-unlimited` fell back to 3.4.0. Naming the split packages in our own `dependencies` only helped `uv sync` inside this repo.
+- FastMCP is pinned exactly (`fastmcp[...]==4.2.7`); it pins `fastmcp-slim` and `fastmcp-tasks` to the same version itself. Don't release with a prerelease pin: uv and uvx accept a prerelease only for a package the installer names, so 3.5.0 and 3.6.0 (pinned to `4.2.0a4`) could not be resolved from PyPI and a plain `uvx google-workspace-unlimited` fell back to 3.4.0. Naming the split packages in our own `dependencies` only helped `uv sync` inside this repo.
 - `execute` in [tools/code_mode.py](tools/code_mode.py) replaces FastMCP's own, so upstream Code Mode changes never arrive by upgrading. On each bump, diff `fastmcp/experimental/transforms/code_mode.py` between the two versions and port what applies, then run `tests/test_code_mode.py`.
 - Skills are served by `GeneratedSkillsProvider` ([skills/skills_provider.py](skills/skills_provider.py)), which reads only the folders the server generated. They are listed through the MCP Skills extension (`skills/list`) and readable as `skill://` resources, with Code Mode on or off (before FastMCP 4.2.2 a server with transforms listed none).
+
+## Events
+
+- Off unless `ENABLE_EVENTS=true`. [tools/events_extension.py](tools/events_extension.py) registers FastMCP's events extension (SEP-3415, `fastmcp-events`, experimental upstream) and each service declares its event types in its own `events.py` (`gmail/`, `drive/`, `gcalendar/`, `forms/`).
+- Every event type is served by a **reader**, never `emit()`: a poll reads Google's own history from the client's cursor, as the subscriber (Gmail `historyId`, Drive change page token, Calendar sync token, Forms `lastSubmittedTime`). Keep it that way. `for_subscription` only sees arguments the client chose, not who is asking, so an emitted event in a shared log could be read by any subscriber.
+- Gmail has one event type, `gmail.message_added`, and a label (name or ID) is its criterion: a message that arrives carrying the label, or is given it later, is the event ("all Kids Medical mail"). A label being renamed, recoloured or removed is deliberately not an event; don't add a label-change type.
+- `subscriber_email()` is the identity rule: a token that names a user reads that user only; tokenless deploys and the shared `MCP_API_KEY` read the server's account; a token without an email is refused.
+- Raise `Forbidden` / `NotFound` only for answers that will not change on retry, because they end the subscription. Rate limits (403 with a quota reason, 429, 5xx) must pass through unchanged.
+- Webhook delivery polls a reader with `max_events=1`, so a reader must page correctly at one event.
+- Events need a modern MCP connection; a `mode="legacy"` client cannot list or subscribe. Test with the FastMCP client (`tests/test_workspace_events.py`); Claude clients do not implement events yet (checked 2026-12-06).
 
 ## Python version
 

@@ -334,6 +334,17 @@ from tools.background_tasks import ensure_tasks_extension
 if ensure_tasks_extension(mcp):
     logger.info("🧵 Background tasks extension registered")
 
+# ─── Events (SEP-3415, io.modelcontextprotocol/events) ───
+# Off unless ENABLE_EVENTS=true. Gmail, Drive, Calendar and Forms changes are
+# served to subscribers by poll and push (and by webhook with
+# EVENTS_WEBHOOKS_ENABLED=true); each read is made as the subscriber.
+from tools.events_extension import setup_workspace_events
+
+if setup_workspace_events(
+    mcp, settings, authenticated=google_auth_provider is not None
+):
+    logger.info("📡 Events extension registered (Gmail, Drive, Calendar, Forms)")
+
 if google_auth_provider:
     logger.info("🔐 FastMCP running with GoogleProvider OAuth 2.1")
     logger.info("  ✅ RFC 9728 Protected Resource Metadata: auto-registered")
