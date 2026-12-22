@@ -176,6 +176,52 @@ def principal_id() -> Optional[str]:
     return f"client:{getattr(tok, 'client_id', '') or 'unknown'}"
 
 
+def is_operator() -> bool:
+    """True when the request carries no per-user identity at all.
+
+    That is a tokenless (stdio or legacy) deploy, or the shared ``MCP_API_KEY``:
+    whoever holds the server. A token that names someone is never the operator,
+    even when it has no email (GitHub without a public address). Ask this, not
+    ``principal_email() is None``.
+    """
+    return principal_id() is None or is_shared_key()
+
+
+async def acting_email(requested: Optional[str] = None) -> Optional[str]:
+    """The Google account the current request acts as, or None to refuse it.
+
+    A token that names a user acts as that user and no other, whatever was
+    *requested*. The operator acts as *requested* (AuthMiddleware has already
+    checked it) or else as the server's authenticated account. A token without
+    an email gets None: the server's account is not theirs to use.
+    """
+    email = principal_email()
+    if email:
+        return email
+    if not is_operator():
+        return None
+    from .context import get_user_email_context
+
+    email = requested or await get_user_email_context()
+    return email.lower().strip() if email else None
+
+
+def may_manage(target_email: str) -> bool:
+    """Whether this request may manage *target_email*'s account.
+
+    The operator may manage any; a signed-in user their own and linked ones.
+    """
+    if is_operator():
+        return True
+    caller = principal_email()
+    if not caller:
+        return False
+    from .user_api_keys import get_accessible_emails
+
+    target = target_email.lower().strip()
+    return target in {e.lower() for e in get_accessible_emails(caller)}
+
+
 # ---------------------------------------------------------------------------
 # Bucket
 # ---------------------------------------------------------------------------

@@ -14,8 +14,6 @@ Supported URI patterns:
 """
 
 import asyncio
-import base64
-import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -37,15 +35,13 @@ from middleware.qdrant_types import (
 )
 
 from .client import QdrantClientManager
+from .history import HistoryReader
 from .search import QdrantSearchManager
 from .storage import read_stored_record
 from .tenant import (
     TenantRequiredError,
-    merge_tenant_filter,
-    require_tenant,
     resolve_history_user,
     server_collections,
-    verify_point_ownership,
 )
 
 logger = setup_logger()
@@ -123,12 +119,12 @@ class QdrantResourceHandler:
                 )
 
         # Everything that returns stored responses is scoped to the caller.
-        user_email = None
+        history = None
         if resource_type in ("search", "cache") or (
             resource_type == "collection" and len(parts) >= 3 and parts[2] != "info"
         ):
             try:
-                user_email = await resolve_history_user()
+                history = self.search_manager.for_user(await resolve_history_user())
             except TenantRequiredError as e:
                 return self._error_response(uri, str(e))
 
@@ -146,14 +142,14 @@ class QdrantResourceHandler:
             elif parts[2] == "responses" and len(parts) == 4 and parts[3] == "recent":
                 # qdrant://collection/{collection}/responses/recent
                 return await self._handle_collection_responses(
-                    uri, collection_name, user_email
+                    uri, collection_name, history
                 )
 
             elif len(parts) == 3:
                 # qdrant://collection/{collection}/{point_id}
                 point_id = parts[2]
                 return await self._handle_point_details(
-                    uri, collection_name, point_id, user_email
+                    uri, collection_name, point_id, history
                 )
 
         elif resource_type == "search":
@@ -162,12 +158,12 @@ class QdrantResourceHandler:
                 collection_name = parts[1]
                 query = parts[2]
                 return await self._handle_collection_search(
-                    uri, collection_name, query, user_email
+                    uri, collection_name, query, history
                 )
             elif len(parts) == 2:
                 # qdrant://search/{query}
                 query = parts[1]
-                return await self._handle_global_search(uri, query, user_email)
+                return await self._handle_global_search(uri, query, history)
 
         elif resource_type == "status":
             # qdrant://status
@@ -175,11 +171,16 @@ class QdrantResourceHandler:
 
         elif resource_type == "cache":
             # qdrant://cache
-            return await self._handle_cache(uri, user_email)
+            return await self._handle_cache(uri, history)
 
         return self._error_response(
             uri, f"Unknown Qdrant resource type: {resource_type}"
         )
+
+    def _own_names(self, collections) -> List[str]:
+        """This server's collections, out of all those on the cluster."""
+        own = server_collections(self.config)
+        return [c.name for c in collections.collections if c.name in own]
 
     def _error_response(self, uri: str, error_message: str):
         """
@@ -277,10 +278,7 @@ class QdrantResourceHandler:
             collections = await asyncio.to_thread(
                 self.client_manager.client.get_collections
             )
-            own_collections = server_collections(self.config)
-            collection_names = [
-                c.name for c in collections.collections if c.name in own_collections
-            ]
+            collection_names = self._own_names(collections)
 
             collection_info = None
             if collection_name in collection_names:
@@ -315,7 +313,7 @@ class QdrantResourceHandler:
             return self._error_response(uri, f"Failed to get collection info: {str(e)}")
 
     async def _handle_collection_responses(
-        self, uri: str, collection_name: str, user_email: str
+        self, uri: str, collection_name: str, history: HistoryReader
     ):
         """
         Handle qdrant://collection/{collection}/responses/recent resource.
@@ -332,12 +330,7 @@ class QdrantResourceHandler:
             collections_response = await asyncio.to_thread(
                 self.client_manager.client.get_collections
             )
-            own_collections = server_collections(self.config)
-            available_collections = [
-                c.name
-                for c in collections_response.collections
-                if c.name in own_collections
-            ]
+            available_collections = self._own_names(collections_response)
 
             if collection_name not in available_collections:
                 return self._error_response(
@@ -349,7 +342,7 @@ class QdrantResourceHandler:
             scroll_result = await asyncio.to_thread(
                 self.client_manager.client.scroll,
                 collection_name=collection_name,
-                scroll_filter=merge_tenant_filter(None, require_tenant(user_email)),
+                scroll_filter=history.filter,
                 limit=50,
                 with_payload=True,
                 with_vectors=False,
@@ -395,7 +388,7 @@ class QdrantResourceHandler:
             )
 
     async def _handle_point_details(
-        self, uri: str, collection_name: str, point_id: str, user_email: str
+        self, uri: str, collection_name: str, point_id: str, history: HistoryReader
     ):
         """
         Handle qdrant://collection/{collection}/{point_id} resource.
@@ -414,12 +407,7 @@ class QdrantResourceHandler:
             collections_response = await asyncio.to_thread(
                 self.client_manager.client.get_collections
             )
-            own_collections = server_collections(self.config)
-            available_collections = [
-                c.name
-                for c in collections_response.collections
-                if c.name in own_collections
-            ]
+            available_collections = self._own_names(collections_response)
 
             if collection_name not in available_collections:
                 return self._error_response(
@@ -438,11 +426,7 @@ class QdrantResourceHandler:
                 )
 
                 # Someone else's point looks the same as a missing one
-                points = [
-                    p
-                    for p in points or []
-                    if verify_point_ownership(p.payload, require_tenant(user_email))
-                ]
+                points = [p for p in points or [] if history.owns(p.payload)]
 
                 if not points:
                     return QdrantPointDetailsResponse(
@@ -464,40 +448,13 @@ class QdrantResourceHandler:
 
                 # Extract common fields from parsed payload
                 tool_name = parsed_payload.get("tool_name")
-                owner_email = parsed_payload.get("user_email")
+                user_email = parsed_payload.get("user_email")
                 timestamp = parsed_payload.get("timestamp")
                 session_id = parsed_payload.get("session_id")
                 payload_type = parsed_payload.get("payload_type")
                 compressed = parsed_payload.get("compressed", False)
 
-                # Decompress data if needed
-                response_data = None
-                if compressed and parsed_payload.get("compressed_data"):
-                    try:
-                        decompressed = self.client_manager._decompress_data(
-                            parsed_payload["compressed_data"]
-                        )
-                        try:
-                            response_data = json.loads(decompressed)
-                        except json.JSONDecodeError:
-                            response_data = decompressed
-                    except Exception as e:
-                        logger.warning(
-                            f"Failed to decompress data for point {point_id}: {e}"
-                        )
-                        response_data = {
-                            "error": "Failed to decompress data",
-                            "details": str(e),
-                        }
-                elif parsed_payload.get("data"):
-                    try:
-                        response_data = json.loads(parsed_payload["data"])
-                    except json.JSONDecodeError:
-                        response_data = parsed_payload["data"]
-
-                # If we have response_data in the parsed payload (from the parser), use that
-                if parsed_payload.get("response_data") and not response_data:
-                    response_data = parsed_payload.get("response_data")
+                response_data = read_stored_record(parsed_payload)
 
                 # Find nearby points for context
                 nearby_points = await self._find_nearby_points(
@@ -505,7 +462,7 @@ class QdrantResourceHandler:
                     timestamp,
                     session_id,
                     str(point.id),
-                    owner_email,
+                    history,
                 )
 
                 # Return as dict for MCP resource format
@@ -518,7 +475,7 @@ class QdrantResourceHandler:
                     payload=payload,
                     vector_available=False,
                     tool_name=tool_name,
-                    user_email=owner_email,
+                    user_email=user_email,
                     timestamp=timestamp,
                     session_id=session_id,
                     payload_type=payload_type,
@@ -545,7 +502,7 @@ class QdrantResourceHandler:
             )
 
     async def _handle_collection_search(
-        self, uri: str, collection_name: str, query: str, user_email: str
+        self, uri: str, collection_name: str, query: str, history: HistoryReader
     ):
         """
         Handle qdrant://search/{collection}/{query} resource.
@@ -559,9 +516,7 @@ class QdrantResourceHandler:
             QdrantSearchResponse: Pydantic response with search results from the specified collection
         """
         try:
-            results = await self.search_manager.search(
-                query, limit=10, collection=collection_name, user_email=user_email
-            )
+            results = await history.search(query, limit=10, collection=collection_name)
 
             # Convert results to Pydantic models
             search_results = []
@@ -590,7 +545,7 @@ class QdrantResourceHandler:
             logger.error(f"Error searching collection: {e}")
             return self._error_response(uri, f"Failed to search collection: {str(e)}")
 
-    async def _handle_global_search(self, uri: str, query: str, user_email: str):
+    async def _handle_global_search(self, uri: str, query: str, history: HistoryReader):
         """
         Handle qdrant://search/{query} resource.
 
@@ -603,9 +558,7 @@ class QdrantResourceHandler:
         """
         try:
             # Use the search manager for global search
-            results = await self.search_manager.search(
-                query, limit=10, user_email=user_email
-            )
+            results = await history.search(query, limit=10)
 
             # Convert results to Pydantic models
             search_results = []
@@ -650,7 +603,7 @@ class QdrantResourceHandler:
             "qdrant://status",
         ]
 
-    async def _handle_cache(self, uri: str, user_email: str):
+    async def _handle_cache(self, uri: str, history: HistoryReader):
         """
         Handle qdrant://cache resource.
 
@@ -671,12 +624,7 @@ class QdrantResourceHandler:
             collections_response = await asyncio.to_thread(
                 self.client_manager.client.get_collections
             )
-            own_collections = server_collections(self.config)
-            available_collections = [
-                c.name
-                for c in collections_response.collections
-                if c.name in own_collections
-            ]
+            available_collections = self._own_names(collections_response)
 
             if collection_name not in available_collections:
                 return {
@@ -693,7 +641,7 @@ class QdrantResourceHandler:
                 scroll_result = await asyncio.to_thread(
                     self.client_manager.client.scroll,
                     collection_name=collection_name,
-                    scroll_filter=merge_tenant_filter(None, require_tenant(user_email)),
+                    scroll_filter=history.filter,
                     limit=100,  # Get points in batches
                     offset=next_page_offset,
                     with_payload=True,
@@ -765,10 +713,7 @@ class QdrantResourceHandler:
                     collections = await asyncio.to_thread(
                         self.client_manager.client.get_collections
                     )
-                    own_collections = server_collections(self.config)
-                    collections_count = sum(
-                        c.name in own_collections for c in collections.collections
-                    )
+                    collections_count = len(self._own_names(collections))
                 except Exception:
                     collections_count = 0
 
@@ -794,7 +739,7 @@ class QdrantResourceHandler:
         target_timestamp: Optional[str],
         target_session_id: Optional[str],
         exclude_point_id: str,
-        user_email: str,
+        history: HistoryReader,
     ) -> List[QdrantNearbyPoint]:
         """
         Find the two nearest points by timestamp for context.
@@ -820,7 +765,7 @@ class QdrantResourceHandler:
             scroll_result = await asyncio.to_thread(
                 self.client_manager.client.scroll,
                 collection_name=collection_name,
-                scroll_filter=merge_tenant_filter(None, require_tenant(user_email)),
+                scroll_filter=history.filter,
                 limit=100,  # Get more points to find closest matches
                 with_payload=True,
                 with_vectors=False,

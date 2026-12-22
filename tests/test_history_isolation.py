@@ -3,6 +3,8 @@
 Runs the real managers against an in-memory Qdrant holding two users' points.
 """
 
+import base64
+import gzip
 import json
 import uuid
 from datetime import datetime, timezone
@@ -18,8 +20,8 @@ from middleware.qdrant_core import tools as qdrant_tools
 from middleware.qdrant_core.config import QdrantConfig
 from middleware.qdrant_core.resource_handler import QdrantResourceHandler
 from middleware.qdrant_core.search import QdrantSearchManager
+from middleware.qdrant_core.storage import read_stored_record
 from middleware.qdrant_core.tenant import (
-    ALL_USERS,
     TenantRequiredError,
     resolve_history_user,
 )
@@ -38,6 +40,7 @@ def _point(owner: str, body: str) -> models.PointStruct:
         vector=[1.0, 0.0],
         payload={
             "tool_name": "get_gmail_message_content",
+            "service": "gmail",
             "user_email": owner,
             "user_id": owner,
             "timestamp": now,
@@ -103,31 +106,29 @@ def env(monkeypatch):
 )
 async def test_search_returns_only_own_points(env, query):
     """A blank query used to skip the filter."""
-    results = await env.search.search(query, user_email=ALICE)
+    results = await env.search.for_user(ALICE).search(query)
     assert [r["id"] for r in results] == [env.alice_id]
 
 
 async def test_id_lookup_of_someone_elses_point_is_empty(env):
-    assert await env.search.search(f"id:{env.bob_id}", user_email=ALICE) == []
+    assert await env.search.for_user(ALICE).search(f"id:{env.bob_id}") == []
 
 
 async def test_get_response_by_id_checks_the_owner(env):
-    assert await env.search.get_response_by_id(env.bob_id, user_email=ALICE) is None
-    own = await env.search.get_response_by_id(env.alice_id, user_email=ALICE)
+    assert await env.search.for_user(ALICE).get(env.bob_id) is None
+    own = await env.search.for_user(ALICE).get(env.alice_id)
     assert own["response"] == {"body": "alice-mail"}
 
 
 async def test_batch_fetch_drops_other_users_points(env):
-    got = await env.search.get_responses_by_ids(
-        [env.alice_id, env.bob_id], user_email=ALICE
-    )
+    got = await env.search.for_user(ALICE).get_many([env.alice_id, env.bob_id])
     assert set(got) == {env.alice_id}
 
 
 async def test_analytics_covers_one_user_unless_told_otherwise(env):
-    mine = await env.search.get_analytics(group_by="user_email", user_email=ALICE)
+    mine = await env.search.for_user(ALICE).analytics(group_by="user_email")
     assert set(mine["groups"]) == {ALICE}
-    everyone = await env.search.get_analytics(user_email=ALL_USERS)
+    everyone = await env.search.server_totals()
     assert everyone["total_responses"] == 2
 
 
@@ -135,7 +136,7 @@ async def test_analytics_counts_failed_calls(env):
     failed = _point(ALICE, "")
     failed.payload["response_data"]["response"] = {"success": False, "error": "no"}
     env.manager.client.upsert(COLLECTION, [failed])
-    mine = await env.search.get_analytics(user_email=ALICE)
+    mine = await env.search.for_user(ALICE).analytics()
     assert mine["groups"]["get_gmail_message_content"]["has_errors"] == 1
     assert mine["summary"]["total_errors"] == 1
     assert mine["summary"]["total_unique_tools"] == 1
@@ -143,24 +144,45 @@ async def test_analytics_counts_failed_calls(env):
 
 
 async def test_recent_responses_show_what_was_stored(env):
-    out = await env.resources._handle_collection_responses("u", COLLECTION, ALICE)
+    out = await env.resources._handle_collection_responses(
+        "u", COLLECTION, env.search.for_user(ALICE)
+    )
     assert [r.response_data["response"] for r in out.responses] == [
         {"body": "alice-mail"}
     ]
 
 
 @pytest.mark.parametrize("missing", [None, "", "unknown"])
-async def test_a_read_without_a_user_is_refused(env, missing):
-    for call in (
-        env.search.search("x", user_email=missing),
-        env.search.search_responses("x", user_email=missing),
-        env.search.get_analytics(user_email=missing),
-        env.search.get_response_by_id(env.alice_id, user_email=missing),
-        env.search.get_responses_by_ids([env.alice_id], user_email=missing),
-        env.search.unified_search_core("x", user_email=missing),
-    ):
-        with pytest.raises(TenantRequiredError):
-            await call
+def test_there_is_no_reader_without_a_user(env, missing):
+    with pytest.raises(TenantRequiredError):
+        env.search.for_user(missing)
+
+
+async def test_the_owner_is_matched_whatever_the_case(env):
+    assert await env.search.for_user("Alice@Example.com").search("mail")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"response_data": {"a": 1}},
+        {"data": '{"a": 1}'},
+        {"compressed": True, "compressed_data": gzip.compress(b'{"a": 1}')},
+        {
+            "compressed": True,
+            "compressed_data": "base64:"
+            + base64.b64encode(gzip.compress(b'{"a": 1}')).decode(),
+        },
+        {"compressed": True, "compressed_data": "!", "data": '{"a": 1}'},
+    ],
+)
+def test_every_stored_format_is_read(payload):
+    assert read_stored_record(payload) == {"a": 1}
+
+
+def test_an_unreadable_record_is_none():
+    assert read_stored_record({"data": "{broken"}) is None
+    assert read_stored_record({}) is None
 
 
 # -- tools -------------------------------------------------------------------
@@ -223,6 +245,22 @@ async def test_search_refuses_other_projects_collections(env, mcp):
         {"query": "x", "collection": FOREIGN, "user_google_email": ALICE},
     )
     assert "Unknown collection" in str(out.content)
+
+
+@pytest.mark.parametrize(
+    "query,found",
+    [
+        ("gmail messages", True),
+        ("service:gmail last week", True),
+        ("service:gmail", True),
+        ("drive files", False),
+    ],
+)
+async def test_a_service_in_the_query_filters_by_service(env, mcp, query, found):
+    out = await mcp.call_tool(
+        "qdrant_search", {"query": query, "user_google_email": ALICE}
+    )
+    assert (env.alice_id in str(out.content)) is found
 
 
 # -- identity ----------------------------------------------------------------

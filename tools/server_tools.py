@@ -12,7 +12,6 @@ Key Features:
 - Authentication status and session management
 """
 
-import asyncio
 import json
 import os
 from importlib.metadata import PackageNotFoundError, version
@@ -418,75 +417,17 @@ async def manage_credentials(
                 )
 
         elif action == "migrate":
-            if not new_storage_mode:
-                return ManageCredentialsResponse(
-                    success=False,
-                    action=action,
-                    email=email,
-                    message="new_storage_mode parameter is required for migration",
-                    error="Missing required parameter: new_storage_mode",
-                )
-
-            try:
-                target_mode = CredentialStorageMode[new_storage_mode.upper()]
-            except KeyError:
-                return ManageCredentialsResponse(
-                    success=False,
-                    action=action,
-                    email=email,
-                    message=f"Invalid storage mode '{new_storage_mode}'",
-                    error=f"Valid options: FILE_PLAINTEXT, FILE_ENCRYPTED, MEMORY_ONLY, MEMORY_WITH_BACKUP",
-                )
-
-            from auth.user_state import principal_email
-
-            if principal_email():
-                # The storage mode is server-wide, so this moves everyone's
-                # credentials: an operator's decision, not a signed-in user's.
-                return ManageCredentialsResponse(
-                    success=False,
-                    action=action,
-                    email=email,
-                    message=(
-                        "Migration changes the storage mode for every user of this "
-                        "server, so a signed-in user cannot run it. The operator can, "
-                        "with the server's shared key, or by setting "
-                        "CREDENTIAL_STORAGE_MODE."
-                    ),
-                    error="Server-wide operation",
-                )
-
-            previous_mode = auth_middleware.get_storage_mode().value
-
-            # Perform migration
-            results = await asyncio.to_thread(
-                auth_middleware.migrate_credentials, target_mode
+            return ManageCredentialsResponse(
+                success=False,
+                action=action,
+                email=email,
+                message=(
+                    "Credentials cannot be moved between storage modes. To change "
+                    "the mode, the operator sets CREDENTIAL_STORAGE_MODE and restarts "
+                    "the server; each user then signs in again (start_google_auth)."
+                ),
+                error="Not supported",
             )
-            failed = {u: r for u, r in results.items() if not r.startswith("✅")}
-            if not failed:
-                return ManageCredentialsResponse(
-                    success=True,
-                    action=action,
-                    email=email,
-                    previousStorageMode=previous_mode,
-                    newStorageMode=target_mode.value,
-                    message=(
-                        f"Migrated {len(results)} user(s) to {target_mode.value} mode"
-                    ),
-                )
-            else:
-                return ManageCredentialsResponse(
-                    success=False,
-                    action=action,
-                    email=email,
-                    previousStorageMode=previous_mode,
-                    newStorageMode=previous_mode,
-                    message=(
-                        f"{len(failed)} of {len(results)} user(s) could not be migrated, "
-                        f"so the server stays in {previous_mode} mode"
-                    ),
-                    error="Migration incomplete",
-                )
 
         elif action == "summary":
             return ManageCredentialsResponse(
@@ -654,17 +595,17 @@ def setup_server_tools(mcp: FastMCP) -> None:
     @mcp.tool(
         name="manage_credentials",
         description=(
-            "Inspect or change how Google OAuth credentials are stored: 'status' and 'summary' report state, 'migrate' moves the whole server (every user) to another storage mode (FILE_PLAINTEXT, FILE_ENCRYPTED, MEMORY_ONLY, MEMORY_WITH_BACKUP) and is refused for a signed-in user, 'delete' removes stored credentials.\n"
-            "Use when: auditing or changing credential storage. For overall server health, use health_check; to (re)authenticate a user, use start_google_auth.\n"
-            "Behavior: DESTRUCTIVE for action='delete' — the user's stored credentials are permanently removed with no undo, and they must re-run start_google_auth. 'migrate' rewrites credentials into the new mode; MEMORY_ONLY modes do not survive a server restart.\n"
-            "Returns: structured result with the action outcome and current storage mode. Errors: no credentials found for the email; invalid new_storage_mode when action='migrate'."
+            "Report how a user's Google OAuth credentials are stored: 'status' describes one account's stored credentials, 'summary' names the server's storage mode. 'migrate' and 'delete' are accepted but not supported, and change nothing.\n"
+            "Use when: auditing credential storage. For overall server health, use health_check; to (re)authenticate a user, use start_google_auth.\n"
+            "Behavior: read-only. A signed-in user can only ask about their own and linked accounts.\n"
+            "Returns: structured result with the storage mode and, for 'status', where the credentials are and when they last changed. Errors: no credentials found for the email; not your account; action not supported."
         ),
         tags={"credentials", "security", "migration", "management", "storage"},
         annotations={
             "title": "Credential Management",
-            "readOnlyHint": False,
-            "destructiveHint": True,
-            "idempotentHint": False,
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
             "openWorldHint": False,
         },
     )
@@ -722,18 +663,14 @@ def setup_server_tools(mcp: FastMCP) -> None:
             )
 
         # AuthMiddleware checks user_google_email but not this tool's own `email`.
-        from auth.user_api_keys import get_accessible_emails
-        from auth.user_state import principal_email
+        from auth.user_state import may_manage
 
-        caller = principal_email()
-        if caller and target_email.lower().strip() not in {
-            e.lower() for e in get_accessible_emails(caller)
-        }:
+        if not may_manage(target_email):
             return ManageCredentialsResponse(
                 success=False,
                 action=action,
                 email=target_email,
-                message=f"You are signed in as {caller} and can only manage your own credentials.",
+                message="You can only manage the credentials of your own account.",
                 error="Not your account",
             )
         return await manage_credentials(target_email, action, new_storage_mode)

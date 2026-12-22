@@ -68,6 +68,10 @@ def failure_message(value: Any) -> Optional[str]:
 
 
 def _dict_failure(value: dict) -> Optional[str]:
+    # The user said no. The tool did what it was told, and an error would invite
+    # a retry of something they just refused.
+    if value.get("cancelled") is True:
+        return None
     if any(value.get(field) for field in _PARTIAL_SUCCESS_FIELDS):
         return None
     error = value.get("error")

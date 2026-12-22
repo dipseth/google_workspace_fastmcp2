@@ -1694,6 +1694,7 @@ async def send_gmail_message(
                     contentType=content_type,
                     templateApplied=False,
                     error=f"User {response.action}d",
+                    cancelled=True,
                     elicitationRequired=True,
                     recipientsNotAllowed=recipients_not_allowed,
                 )
@@ -1732,6 +1733,7 @@ async def send_gmail_message(
                         contentType=content_type,
                         templateApplied=False,
                         error="User cancelled",
+                        cancelled=True,
                         elicitationRequired=True,
                         recipientsNotAllowed=recipients_not_allowed,
                     )
@@ -3033,6 +3035,7 @@ async def forward_gmail_message(
                     html_preserved=False,
                     userEmail=user_google_email or "",
                     error=f"User {response.action}d",
+                    cancelled=True,
                     elicitationRequired=True,
                     recipientsNotAllowed=recipients_not_allowed,
                 )
@@ -3055,6 +3058,7 @@ async def forward_gmail_message(
                         html_preserved=False,
                         userEmail=user_google_email or "",
                         error="User cancelled",
+                        cancelled=True,
                         elicitationRequired=True,
                         recipientsNotAllowed=recipients_not_allowed,
                     )

@@ -100,6 +100,9 @@ class StartAuthResponse(BaseModel):
         None, description="Formatted clickable link for terminal/UI display"
     )
     userEmail: str = Field(..., description="Google email address being authenticated")
+    cancelled: bool = Field(
+        False, description="True when the user declined the sign-in; not a failure"
+    )
     sessionId: Optional[str] = Field(
         None,
         description="Session UUID for this connection. Save this to reconnect with same tool state using ?uuid= parameter",

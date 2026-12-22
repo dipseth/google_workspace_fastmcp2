@@ -298,6 +298,7 @@ def setup_drive_tools(mcp: FastMCP) -> None:
                     message="🚫 Authentication cancelled — no credentials were stored.",
                     userEmail=user_google_email or "",
                     error=f"User {answer_action or 'cancelled'}d the Google sign-in.",
+                    cancelled=True,
                 )
             # Believe the credential, not the claim. If it checks out we are
             # done; if it does not, fall through and re-issue the link — never
@@ -470,6 +471,7 @@ def setup_drive_tools(mcp: FastMCP) -> None:
                         message="🚫 Authentication cancelled — no credentials were stored.",
                         userEmail=user_google_email or "",
                         error=f"User {prompt.action or 'cancelled'}d the Google sign-in.",
+                        cancelled=True,
                     )
                 if prompt.outcome == "completed":
                     # Handshake-era client walked the user through it inline.

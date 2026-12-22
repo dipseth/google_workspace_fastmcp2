@@ -23,7 +23,7 @@ Qdrant vector database middleware, including:
     extracting structure from the soul.
 
     user: becomes user_email,
-    service: transforms to tool_name's trail.
+    service: keeps its name, tool: finds tool_name's trail.
     Field mapping smooths the rough intent,
     aligning what the searcher meant.
 
@@ -62,7 +62,7 @@ def parse_search_query(query: str) -> Dict[str, Any]:
 
     Field mapping for common search patterns:
     - "user:email" -> "user_email:email"
-    - "service:name" -> "tool_name:name"
+    - "service:name" filters on the stored service, e.g. gmail
     - "tool:name" -> "tool_name:name"
 
     Args:
@@ -93,7 +93,6 @@ def parse_search_query(query: str) -> Dict[str, Any]:
     # Field mapping for common search patterns to indexed fields
     field_mapping = {
         "user": "user_email",  # user:email -> user_email:email
-        "service": "tool_name",  # service:gmail -> tool_name:gmail
         "tool": "tool_name",  # tool:search -> tool_name:search
         "email": "user_email",  # email:user@domain -> user_email:user@domain
         "session": "session_id",  # session:123 -> session_id:123

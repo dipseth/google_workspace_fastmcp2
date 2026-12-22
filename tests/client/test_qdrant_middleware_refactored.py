@@ -789,7 +789,9 @@ class TestQdrantRefactoredPerformance:
 
             try:
                 # Try actual search (may fail if Qdrant not available, but shouldn't crash)
-                results = await middleware.search("test query", limit=5)
+                results = await middleware.history_for("test@example.com").search(
+                    "test query", limit=5
+                )
 
                 # If successful, should return list
                 assert isinstance(results, list), "Search should return a list"
@@ -807,7 +809,7 @@ class TestQdrantRefactoredPerformance:
 
             try:
                 # Try actual analytics (may fail if Qdrant not available)
-                analytics = await middleware.get_analytics()
+                analytics = await middleware.history_for("test@example.com").analytics()
 
                 # If successful, should return dict
                 assert isinstance(analytics, dict), "Analytics should return a dict"

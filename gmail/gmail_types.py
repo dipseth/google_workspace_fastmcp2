@@ -444,6 +444,7 @@ class SendGmailMessageResponse(TypedDict):
     draftId: NotRequired[Optional[str]]
     recipientCount: NotRequired[int]
     action: NotRequired[str]  # "sent", "saved_draft", "blocked", etc.
+    cancelled: NotRequired[bool]  # The user refused; not a failure
     elicitationRequired: NotRequired[bool]
     elicitationNotSupported: NotRequired[bool]
     # True when the user approved this send in the confirmation form
@@ -542,6 +543,7 @@ class ForwardGmailMessageResponse(TypedDict):
     userConfirmed: NotRequired[bool]
     recipientsNotAllowed: NotRequired[List[str]]
     action: NotRequired[str]  # "forwarded", "saved_draft", "blocked", etc.
+    cancelled: NotRequired[bool]  # The user refused; not a failure
     draftId: NotRequired[Optional[str]]  # Draft ID when saved as draft instead
 
 

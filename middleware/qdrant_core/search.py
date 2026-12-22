@@ -15,8 +15,6 @@ with client management and query parsing modules.
 """
 
 import asyncio
-import base64
-import gzip
 import json
 import uuid
 from datetime import datetime, timezone
@@ -26,17 +24,14 @@ from config.enhanced_logging import redact_email, setup_logger
 
 from .client import QdrantClientManager
 from .config import CollectionSchema
+from .history import HistoryReader
 from .lazy_imports import get_qdrant_imports
 from .query_parser import (
-    format_search_results,
     parse_search_query,
-    parse_unified_query,
 )
 from .storage import read_stored_record, record_failed
 from .tenant import (
-    ALL_USERS,
     merge_tenant_filter,
-    require_tenant,
     verify_point_ownership,
 )
 
@@ -68,60 +63,20 @@ class QdrantSearchManager:
 
         logger.debug("🔍 QdrantSearchManager initialized")
 
-    def _is_gzipped_data(self, data: bytes) -> bool:
+    def for_user(self, user_email: Optional[str]) -> HistoryReader:
+        """The stored history of one user: the way for a request to read it.
+
+        Raises:
+            TenantRequiredError: When there is no user to read for.
         """
-        Check if data is actually gzip compressed by examining magic bytes.
+        return HistoryReader(self, user_email)
 
-        Args:
-            data: Raw bytes to check
+    async def server_totals(self, group_by: str = "tool_name") -> Dict:
+        """Analytics over every user, for the server's own statistics.
 
-        Returns:
-            bool: True if data appears to be gzipped
+        Only counts taken from the result may reach a caller.
         """
-        return len(data) >= 2 and data[:2] == b"\x1f\x8b"
-
-    def _safe_decompress_data(self, compressed_data: bytes) -> Optional[str]:
-        """
-        Safely decompress data with proper gzip detection and fallback handling.
-
-        Args:
-            compressed_data: Potentially compressed bytes data
-
-        Returns:
-            Decompressed string data or None if decompression fails
-        """
-        try:
-            # First check if this is actually gzipped data
-            if not self._is_gzipped_data(compressed_data):
-                logger.debug(
-                    "🔍 Data not gzipped (missing magic bytes), treating as plain data"
-                )
-                # Try to decode as UTF-8 string directly
-                try:
-                    return compressed_data.decode("utf-8")
-                except UnicodeDecodeError:
-                    logger.debug("🔍 Data not UTF-8, attempting base64 decode")
-                    try:
-                        return base64.b64decode(compressed_data).decode("utf-8")
-                    except:
-                        return None
-
-            # Data appears to be gzipped, attempt decompression
-            logger.debug("🔍 Detected gzipped data, decompressing")
-            return gzip.decompress(compressed_data).decode("utf-8")
-
-        except gzip.BadGzipFile:
-            logger.debug("🔍 Invalid gzip format, treating as plain data")
-            try:
-                return compressed_data.decode("utf-8")
-            except UnicodeDecodeError:
-                return None
-        except Exception as e:
-            logger.debug(f"🔍 Decompression failed: {e}, treating as plain data")
-            try:
-                return compressed_data.decode("utf-8")
-            except UnicodeDecodeError:
-                return None
+        return await self._get_analytics(group_by=group_by, user_email=None)
 
     @property
     def is_initialized(self) -> bool:
@@ -196,7 +151,7 @@ class QdrantSearchManager:
         )
         return search_response.points  # Extract points from response
 
-    async def search(
+    async def _search(
         self,
         query: str,
         limit: int = None,
@@ -205,7 +160,8 @@ class QdrantSearchManager:
         negative_point_ids: Optional[List[str]] = None,
         query_type: Optional[str] = None,
         collection: Optional[str] = None,
-        user_email: Optional[str] = None,
+        *,
+        user_email: str,
     ) -> List[Dict]:
         """
         Advanced search with query parsing support.
@@ -223,14 +179,12 @@ class QdrantSearchManager:
             query_type: Optional hint for named vector routing in named-vectors schema
                         ('overview', 'service_history', 'general', 'recommend')
             collection: Optional collection name override. Uses default if not provided.
-            user_email: Authenticated user email. Required: a search without one
-                raises TenantRequiredError instead of reading every user's data.
+            user_email: Whose records to search. Use ``for_user`` instead of
+                calling this directly.
 
         Returns:
             List of matching responses with scores and metadata
         """
-        user_email = require_tenant(user_email)
-
         # Ensure client is initialized
         if not self.client_manager.is_initialized:
             await self.client_manager.initialize()
@@ -545,68 +499,9 @@ class QdrantSearchManager:
                 if not verify_point_ownership(payload, user_email):
                     continue
 
-                # Get response data from payload - handle different storage formats
-                response_data = None
-
-                # Check for compressed data first
-                if payload.get("compressed", False) and payload.get("compressed_data"):
-                    compressed_data = payload["compressed_data"]
-                    # Ensure compressed_data is bytes (handle string encoding if necessary)
-                    if isinstance(compressed_data, str):
-                        # Check for base64: prefix from sanitize_for_json
-                        if compressed_data.startswith("base64:"):
-                            compressed_data = base64.b64decode(compressed_data[7:])
-                        else:
-                            # If it's a string, it might be base64 encoded or need to be encoded as bytes
-                            try:
-                                # Try base64 decode first (common for binary data stored as string)
-                                compressed_data = base64.b64decode(compressed_data)
-                            except Exception:
-                                # Fallback to encoding as UTF-8 bytes
-                                compressed_data = compressed_data.encode("utf-8")
-
-                    # Use safe decompression with intelligent detection
-                    decompressed_data = self._safe_decompress_data(compressed_data)
-                    if decompressed_data:
-                        try:
-                            response_data = json.loads(decompressed_data)
-                        except json.JSONDecodeError:
-                            response_data = {
-                                "error": "Failed to parse decompressed JSON data"
-                            }
-                    else:
-                        # Decompression failed, try fallback data sources
-                        if payload.get("data"):
-                            try:
-                                response_data = json.loads(payload["data"])
-                            except json.JSONDecodeError:
-                                response_data = {
-                                    "error": "Failed to parse fallback data"
-                                }
-                        elif payload.get("response_data"):
-                            response_data = payload["response_data"]
-                        else:
-                            response_data = {
-                                "error": "Decompression failed and no fallback data available"
-                            }
-
-                # Check for JSON string data
-                elif payload.get("data"):
-                    try:
-                        response_data = json.loads(payload["data"])
-                    except json.JSONDecodeError:
-                        response_data = {"error": "Failed to parse JSON data"}
-
-                # Check for already structured response_data (new format)
-                elif payload.get("response_data"):
-                    response_data = payload["response_data"]
-
-                # Fallback to empty response
-                else:
-                    response_data = {
-                        "error": "No response data found",
-                        "available_keys": list(payload.keys()),
-                    }
+                response_data = read_stored_record(payload)
+                if response_data is None:
+                    response_data = {"error": "No readable response data"}
 
                 results.append(
                     {
@@ -632,60 +527,13 @@ class QdrantSearchManager:
             logger.error(f"❌ Search failed: {e}")
             raise
 
-    async def search_responses(
-        self,
-        query: str,
-        filters: Dict = None,
-        limit: int = 10,
-        user_email: Optional[str] = None,
-    ) -> List[Dict]:
-        """
-        Search stored responses with optional filters.
-
-        Args:
-            query: Natural language search query
-            filters: Dictionary of filter criteria
-            limit: Maximum number of results
-            user_email: Authenticated user email (required)
-
-        Returns:
-            List of matching responses
-        """
-        user_email = require_tenant(user_email)
-        try:
-            # Use the existing search method and apply filters
-            results = await self.search(query, limit=limit, user_email=user_email)
-
-            if filters:
-                filtered_results = []
-                for result in results:
-                    match = True
-                    if (
-                        "tool_name" in filters
-                        and result.get("tool_name") != filters["tool_name"]
-                    ):
-                        match = False
-                    if (
-                        "user_email" in filters
-                        and result.get("user_email") != filters["user_email"]
-                    ):
-                        match = False
-                    if match:
-                        filtered_results.append(result)
-                return filtered_results
-
-            return results
-        except Exception as e:
-            logger.error(f"❌ Search responses failed: {e}")
-            # Return empty list instead of raising to prevent tool failures
-            return []
-
-    async def get_analytics(
+    async def _get_analytics(
         self,
         start_date=None,
         end_date=None,
         group_by="tool_name",
-        user_email: Any = None,
+        *,
+        user_email: Optional[str],
     ) -> Dict:
         """
         Get comprehensive analytics on stored tool responses including point IDs and detailed metrics.
@@ -694,15 +542,12 @@ class QdrantSearchManager:
             start_date: Start date filter (datetime object)
             end_date: End date filter (datetime object)
             group_by: Field to group results by (tool_name, user_email, etc.)
-            user_email: Authenticated user email (required), or ALL_USERS for
-                server-internal totals.
+            user_email: Whose records to count; None counts every user's. Use
+                ``for_user`` or ``server_totals`` instead of calling this directly.
 
         Returns:
             Enhanced analytics data dictionary with point_ids and detailed metrics
         """
-        if user_email is not ALL_USERS:
-            user_email = require_tenant(user_email)
-
         # Ensure client is initialized
         if not self.client_manager.is_initialized:
             await self.client_manager.initialize()
@@ -715,9 +560,7 @@ class QdrantSearchManager:
             _, qdrant_models = get_qdrant_imports()
 
             analytics_filter = (
-                None
-                if user_email is ALL_USERS
-                else merge_tenant_filter(None, user_email)
+                None if user_email is None else merge_tenant_filter(None, user_email)
             )
 
             # Scroll through all points in the collection (get more if needed)
@@ -1037,22 +880,20 @@ class QdrantSearchManager:
 
         return search_response.points
 
-    async def get_response_by_id(
-        self, response_id: str, user_email: Optional[str] = None
+    async def _get_response_by_id(
+        self, response_id: str, *, user_email: str
     ) -> Optional[Dict]:
         """
         Get a specific response by its ID.
 
         Args:
             response_id: UUID of the stored response
-            user_email: Authenticated user email (required)
+            user_email: Whose record it must be
 
         Returns:
             Response data, or None if there is no such response or it belongs to
             someone else (the two look the same to the caller)
         """
-        user_email = require_tenant(user_email)
-
         # Ensure client is initialized
         if not self.client_manager.is_initialized:
             await self.client_manager.initialize()
@@ -1088,176 +929,17 @@ class QdrantSearchManager:
                 )
                 return None
 
-            # Get response data from payload - handle different storage formats
-            response_data = None
-
-            # Check for compressed data first
-            if payload.get("compressed", False):
-                compressed_data = payload.get("compressed_data")
-                if compressed_data:
-                    # Ensure compressed_data is bytes (handle string encoding if necessary)
-                    if isinstance(compressed_data, str):
-                        # Check for base64: prefix from sanitize_for_json
-                        if compressed_data.startswith("base64:"):
-                            compressed_data = base64.b64decode(compressed_data[7:])
-                        else:
-                            # If it's a string, it might be base64 encoded or need to be encoded as bytes
-                            try:
-                                # Try base64 decode first (common for binary data stored as string)
-                                compressed_data = base64.b64decode(compressed_data)
-                            except Exception:
-                                # Fallback to encoding as UTF-8 bytes
-                                compressed_data = compressed_data.encode("utf-8")
-
-                    # Use safe decompression with intelligent detection
-                    decompressed_data = self._safe_decompress_data(compressed_data)
-                    if decompressed_data:
-                        try:
-                            response_data = json.loads(decompressed_data)
-                        except json.JSONDecodeError:
-                            response_data = {
-                                "error": "Failed to parse decompressed JSON data",
-                                "raw_data": decompressed_data,
-                            }
-                    else:
-                        response_data = {"error": "Failed to decompress data"}
-
-            # Check for JSON string data
-            elif payload.get("data"):
-                try:
-                    response_data = json.loads(payload["data"])
-                except json.JSONDecodeError:
-                    response_data = {
-                        "error": "Failed to parse JSON data",
-                        "raw_data": payload["data"],
-                    }
-
-            # Check for already structured response_data (new format)
-            elif payload.get("response_data"):
-                response_data = payload["response_data"]
-
-            # Fallback to empty response
-            else:
-                response_data = {
-                    "error": "No response data found in payload",
+            record = read_stored_record(payload)
+            if record is None:
+                return {
+                    "error": "No readable response data",
                     "payload_keys": list(payload.keys()),
                 }
-
-            return response_data
+            return record
 
         except Exception as e:
             logger.error(f"❌ Failed to get response by ID: {e}")
             return {"error": str(e)}
-
-    async def get_responses_by_ids(
-        self, response_ids: List[str], user_email: Optional[str] = None
-    ) -> Dict[str, Dict]:
-        """
-        Batch retrieve multiple responses by their IDs.
-
-        Args:
-            response_ids: List of Qdrant point IDs
-            user_email: Authenticated user email (required)
-
-        Returns:
-            Dict mapping point_id -&gt; response data (same shape as get_response_by_id)
-        """
-        user_email = require_tenant(user_email)
-        results: Dict[str, Dict] = {}
-        if not response_ids:
-            return results
-
-        for rid in response_ids:
-            try:
-                data = await self.get_response_by_id(rid, user_email=user_email)
-                if data is not None:
-                    results[rid] = data
-            except Exception as e:
-                logger.error(f"❌ Failed to get response for ID {rid}: {e}")
-        return results
-
-    async def unified_search_core(
-        self, query: str, limit: int = 10, user_email: Optional[str] = None
-    ) -> Dict:
-        """
-        Core unified search function with intelligent query routing.
-
-        Args:
-            query: Search query string
-            limit: Maximum number of results
-            user_email: Authenticated user email (required)
-
-        Returns:
-            Dictionary in OpenAI MCP format with 'results' array
-        """
-        user_email = require_tenant(user_email)
-
-        # Parse query using enhanced parser
-        parsed_query = parse_unified_query(query)
-        logger.info(
-            f"🔍 Unified search: capability={parsed_query['capability']}, confidence={parsed_query['confidence']}"
-        )
-
-        # Route to appropriate search strategy based on capability
-        if parsed_query["capability"] == "overview":
-            # Get analytics/overview data
-            try:
-                analytics = await self.get_analytics(user_email=user_email)
-                if analytics and "groups" in analytics:
-                    # Convert analytics to search result format
-                    results = []
-                    for group_name, group_data in analytics["groups"].items():
-                        results.append(
-                            {
-                                "id": f"analytics_{group_name}",
-                                "tool_name": f"analytics_{group_name}",
-                                "timestamp": datetime.now(timezone.utc).isoformat(),
-                                "user_email": "system",
-                                "score": 1.0,
-                                "response_data": {
-                                    "summary": f"{group_name}: {group_data.get('count', 0)} responses",
-                                    "analytics": group_data,
-                                },
-                            }
-                        )
-                    return await format_search_results(
-                        self, results[:limit], parsed_query
-                    )
-                else:
-                    return {"results": []}
-            except Exception as e:
-                logger.error(f"❌ Overview search failed: {e}")
-                return {"results": []}
-
-        elif parsed_query["capability"] == "service_history":
-            # Build filtered query for service history
-            search_query = ""
-            if parsed_query.get("service_name"):
-                search_query += f"tool_name:{parsed_query['service_name']}"
-            if parsed_query.get("time_range"):
-                search_query += f" {parsed_query['time_range']}"
-            if parsed_query.get("semantic_query"):
-                search_query += f" {parsed_query['semantic_query']}"
-
-            search_query = search_query.strip() or query
-
-            try:
-                results = await self.search(
-                    search_query, limit=limit, user_email=user_email
-                )
-                return await format_search_results(self, results, parsed_query)
-            except Exception as e:
-                logger.error(f"❌ Service history search failed: {e}")
-                return {"results": []}
-
-        else:
-            # General search - use existing search functionality
-            try:
-                results = await self.search(query, limit=limit, user_email=user_email)
-                return await format_search_results(self, results, parsed_query)
-            except Exception as e:
-                logger.error(f"❌ General search failed: {e}")
-                return {"results": []}
 
     async def get_search_statistics(self) -> Dict[str, Any]:
         """
@@ -1280,7 +962,7 @@ class QdrantSearchManager:
             )
 
             # Get analytics for additional metrics
-            analytics = await self.get_analytics(user_email=ALL_USERS)
+            analytics = await self.server_totals()
 
             stats = {
                 "collection_name": self.config.collection_name,
@@ -1334,43 +1016,8 @@ class QdrantSearchManager:
                 "filtered_search",
                 "id_lookup",
                 "analytics",
-                "unified_search",
                 "response_retrieval",
             ],
             "query_parsers": ["parse_search_query", "parse_unified_query"],
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
-
-
-# Legacy function for backward compatibility with the main middleware
-async def _unified_search_core(
-    middleware, query: str, limit: int = 10, user_email: Optional[str] = None
-) -> Dict:
-    """
-    Legacy wrapper function for unified search to maintain compatibility.
-
-    Args:
-        middleware: QdrantUnifiedMiddleware instance (for compatibility)
-        query: Search query string
-        limit: Maximum number of results
-        user_email: Authenticated user email (required)
-
-    Returns:
-        Dictionary in OpenAI MCP format with 'results' array
-    """
-    # Check if middleware has a search_manager attribute
-    if hasattr(middleware, "search_manager"):
-        return await middleware.search_manager.unified_search_core(
-            query, limit, user_email=user_email
-        )
-
-    # Fallback: create a temporary search manager
-    logger.warning(
-        "Using fallback search manager creation - consider updating middleware integration"
-    )
-    search_manager = QdrantSearchManager(
-        middleware.client_manager
-        if hasattr(middleware, "client_manager")
-        else middleware
-    )
-    return await search_manager.unified_search_core(query, limit, user_email=user_email)

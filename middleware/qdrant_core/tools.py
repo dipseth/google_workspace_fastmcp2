@@ -414,7 +414,9 @@ def setup_enhanced_qdrant_tools(
                     ),
                 )
 
-            history_user = await resolve_history_user(user_google_email)
+            history = _search_manager.for_user(
+                await resolve_history_user(user_google_email)
+            )
             raw_results: List[Dict[str, Any]] = []
 
             # Audit log for search operations
@@ -422,7 +424,7 @@ def setup_enhanced_qdrant_tools(
 
             log_security_event(
                 "qdrant_search",
-                user_email=history_user,
+                user_email=history.user_email,
                 details={
                     "collection": target_collection,
                     "has_dsl": filter_dsl is not None,
@@ -446,7 +448,7 @@ def setup_enhanced_qdrant_tools(
                     limit=limit,
                     score_threshold=score_threshold,
                     dry_run=dry_run,
-                    user_email=history_user,
+                    user_email=history.user_email,
                 )
 
                 # Convert V2 results to unified format
@@ -477,7 +479,7 @@ def setup_enhanced_qdrant_tools(
                     f"🧲 Qdrant recommend search: "
                     f"positive={positive_point_ids}, negative={negative_point_ids}"
                 )
-                raw_results = await _search_manager.search(
+                raw_results = await history.search(
                     query="",
                     limit=limit,
                     score_threshold=score_threshold,
@@ -485,7 +487,6 @@ def setup_enhanced_qdrant_tools(
                     negative_point_ids=negative_point_ids,
                     query_type="recommend",
                     collection=target_collection,
-                    user_email=history_user,
                 )
 
             # 2) Query-based modes (overview / service_history / general)
@@ -503,9 +504,7 @@ def setup_enhanced_qdrant_tools(
                 if query_type == "overview":
                     # Get analytics/overview data and adapt to search result format
                     try:
-                        analytics = await _search_manager.get_analytics(
-                            user_email=history_user,
-                        )
+                        analytics = await history.analytics()
                         if analytics and "groups" in analytics:
                             for group_name, group_data in list(
                                 analytics["groups"].items()
@@ -523,34 +522,33 @@ def setup_enhanced_qdrant_tools(
                         logger.error(f"❌ Overview analytics failed: {e}")
 
                 elif query_type == "service_history":
-                    # Build filtered query for service history
-                    search_query = ""
-                    if parsed_query.get("service_name"):
-                        search_query += f"tool_name:{parsed_query['service_name']}"
-                    if parsed_query.get("time_range"):
-                        search_query += f" {parsed_query['time_range']}"
-                    if parsed_query.get("semantic_query"):
-                        search_query += f" {parsed_query['semantic_query']}"
+                    # The query keeps its own field:value filters; a service that
+                    # is only mentioned ("gmail messages") becomes one.
+                    from auth.scope_registry import ScopeRegistry
 
-                    search_query = search_query.strip() or query
-                    raw_results = await _search_manager.search(
+                    service = parsed_query.get("service_name")
+                    search_query = query
+                    if (
+                        service in ScopeRegistry.SERVICE_METADATA
+                        and "service:" not in query
+                    ):
+                        search_query = f"service:{service} {query}"
+                    raw_results = await history.search(
                         search_query,
                         limit=limit,
                         score_threshold=score_threshold,
                         query_type="service_history",
                         collection=target_collection,
-                        user_email=history_user,
                     )
 
                 else:
                     # General search - use existing search functionality
-                    raw_results = await _search_manager.search(
+                    raw_results = await history.search(
                         query,
                         limit=limit,
                         score_threshold=score_threshold,
                         query_type="general",
                         collection=target_collection,
-                        user_email=history_user,
                     )
 
             # 3) Format results with service metadata
@@ -727,15 +725,15 @@ def setup_enhanced_qdrant_tools(
                     error="no_ids",
                 )
 
-            history_user = await resolve_history_user(user_google_email)
+            history = _search_manager.for_user(
+                await resolve_history_user(user_google_email)
+            )
 
             # Single-ID fast path (backwards compatible behavior)
             if len(ids_to_fetch) == 1:
                 single_id = ids_to_fetch[0]
 
-                response_data = await _search_manager.get_response_by_id(
-                    single_id, user_email=history_user
-                )
+                response_data = await history.get(single_id)
 
                 if not response_data:
                     return QdrantFetchResponse(
@@ -850,9 +848,7 @@ def setup_enhanced_qdrant_tools(
                 )
 
             # Batch path: fetch multiple IDs and aggregate
-            responses_by_id = await _search_manager.get_responses_by_ids(
-                ids_to_fetch, user_email=history_user
-            )
+            responses_by_id = await history.get_many(ids_to_fetch)
 
             if not responses_by_id:
                 return QdrantFetchResponse(
@@ -1087,12 +1083,10 @@ def setup_enhanced_qdrant_tools(
             if user_email:
                 filters["user_email"] = user_email
 
-            results = await _search_manager.search_responses(
-                query,
-                filters,
-                limit,
-                user_email=await resolve_history_user(user_google_email),
+            history = _search_manager.for_user(
+                await resolve_history_user(user_google_email)
             )
+            results = await history.search_responses(query, filters, limit)
             return json.dumps({"results": results, "count": len(results)}, indent=2)
         except Exception as e:
             return f"Search failed: {str(e)}"
@@ -1134,12 +1128,10 @@ def setup_enhanced_qdrant_tools(
             start_dt = datetime.fromisoformat(start_date) if start_date else None
             end_dt = datetime.fromisoformat(end_date) if end_date else None
 
-            analytics = await _search_manager.get_analytics(
-                start_dt,
-                end_dt,
-                group_by,
-                user_email=await resolve_history_user(user_google_email),
+            history = _search_manager.for_user(
+                await resolve_history_user(user_google_email)
             )
+            analytics = await history.analytics(start_dt, end_dt, group_by)
 
             if summary_only and isinstance(analytics, dict) and "groups" in analytics:
                 # Create a summarized version to reduce token usage
@@ -1217,9 +1209,10 @@ def setup_enhanced_qdrant_tools(
             JSON string with full response details (raw format)
         """
         try:
-            details = await _search_manager.get_response_by_id(
-                point_id, user_email=await resolve_history_user(user_google_email)
+            history = _search_manager.for_user(
+                await resolve_history_user(user_google_email)
             )
+            details = await history.get(point_id)
             if details:
                 return json.dumps(details, indent=2)
             else:

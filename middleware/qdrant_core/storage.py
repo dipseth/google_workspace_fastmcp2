@@ -232,21 +232,28 @@ def _extract_response_content(response: Any) -> Any:
 def read_stored_record(payload: Dict[str, Any]) -> Optional[Any]:
     """The stored call (arguments, response, ...) from a point's payload.
 
-    Reads every format in the collection: ``compressed_data`` (base64 gzip),
-    ``response_data`` (current), and ``data`` (JSON text, older records).
-    Returns None when there is nothing readable.
+    The only reader of the formats in the collection: ``compressed_data`` (gzip,
+    base64 when it went through JSON), ``response_data`` (current), and ``data``
+    (JSON text, older records). Returns None when none of them is readable.
     """
-    try:
-        compressed = payload.get("compressed_data")
-        if payload.get("compressed") and compressed:
+    compressed = payload.get("compressed_data")
+    if payload.get("compressed") and compressed:
+        try:
             if isinstance(compressed, str):
                 compressed = base64.b64decode(compressed.removeprefix("base64:"))
-            return json.loads(gzip.decompress(compressed).decode("utf-8"))
-        if payload.get("response_data") is not None:
-            return payload["response_data"]
-        data = payload.get("data")
-        return json.loads(data) if isinstance(data, str) and data else data or None
-    except (ValueError, OSError, EOFError, zlib.error) as e:
+            if compressed[:2] == b"\x1f\x8b":
+                compressed = gzip.decompress(compressed)
+            return json.loads(compressed)
+        except (ValueError, OSError, EOFError, zlib.error) as e:
+            logger.warning(f"Unreadable compressed record: {e}")
+    if payload.get("response_data") is not None:
+        return payload["response_data"]
+    data = payload.get("data")
+    if not isinstance(data, str):
+        return data or None
+    try:
+        return json.loads(data) if data else None
+    except ValueError as e:
         logger.warning(f"Unreadable stored record: {e}")
         return None
 
@@ -586,7 +593,7 @@ class QdrantStorageManager:
             # Create response payload with execution time (enhanced metadata) and Unix timestamp
             now_dt = datetime.now(timezone.utc)
             resolved_session = session_id or str(uuid.uuid4())
-            resolved_email = user_email or "unknown"
+            resolved_email = (user_email or "").strip().lower() or "unknown"
             # Merge sampling cost fields (defaults if not provided)
             cost_fields = sampling_costs or {
                 "sampling_detected": False,

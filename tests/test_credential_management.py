@@ -365,28 +365,6 @@ class TestAuthMiddleware:
         assert "user1@example.com" in emails
         assert "user2@example.com" in emails
 
-    def test_migrate_credentials(self, temp_credentials_dir, mock_credentials):
-        """Test migrating credentials between storage modes."""
-        # Start with plaintext mode
-        middleware = AuthMiddleware(storage_mode=CredentialStorageMode.FILE_PLAINTEXT)
-        user_email = "test@example.com"
-
-        # Save credentials in plaintext
-        middleware.save_credentials(user_email, mock_credentials)
-
-        # Migrate to memory only
-        results = middleware.migrate_credentials(CredentialStorageMode.MEMORY_ONLY)
-
-        assert user_email in results
-        assert "Migrated" in results[user_email]
-
-        # Check new mode is active
-        assert middleware.get_storage_mode() == CredentialStorageMode.MEMORY_ONLY
-
-        # Credentials should be in memory
-        loaded_creds = middleware.load_credentials(user_email)
-        assert loaded_creds is not None
-
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

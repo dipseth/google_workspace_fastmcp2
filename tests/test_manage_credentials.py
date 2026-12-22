@@ -55,31 +55,19 @@ async def test_status_of_an_unknown_user(auth, call):
 
 async def test_a_signed_in_user_manages_only_their_own(auth, call, monkeypatch):
     monkeypatch.setattr("auth.user_state.principal_email", lambda: ALICE)
+    monkeypatch.setattr("auth.user_state.principal_id", lambda: "alice")
     monkeypatch.setattr("auth.user_api_keys.get_accessible_emails", lambda e: {e})
     assert (await call(action="status", email=ALICE)).success
     assert (await call(action="status", email=BOB)).error == "Not your account"
 
-    out = await call(action="migrate", email=ALICE, new_storage_mode="FILE_ENCRYPTED")
-    assert out.error == "Server-wide operation"
-    assert auth.get_storage_mode() is CredentialStorageMode.MEMORY_ONLY
+
+async def test_a_token_without_an_email_is_not_the_operator(auth, call, monkeypatch):
+    monkeypatch.setattr("auth.user_state.principal_email", lambda: None)
+    monkeypatch.setattr("auth.user_state.principal_id", lambda: "sub:github")
+    assert (await call(action="status", email=BOB)).error == "Not your account"
 
 
-async def test_migrate_moves_everyone(auth, call):
+async def test_migrate_is_refused_and_changes_nothing(auth, call):
     out = await call(action="migrate", email=ALICE, new_storage_mode="FILE_PLAINTEXT")
-    assert out.success and "2 user(s)" in out.message
-    assert out.previousStorageMode == "memory_only"
-    assert auth.get_storage_mode() is CredentialStorageMode.FILE_PLAINTEXT
-
-
-async def test_a_partial_migration_keeps_the_old_mode(auth, call, monkeypatch):
-    save = auth.save_credentials
-
-    def _save(user, creds, **kw):
-        if user == BOB:
-            raise OSError("disk full")
-        return save(user, creds, **kw)
-
-    monkeypatch.setattr(auth, "save_credentials", _save)
-    out = await call(action="migrate", email=ALICE, new_storage_mode="FILE_PLAINTEXT")
-    assert not out.success and out.error == "Migration incomplete"
+    assert not out.success and out.error == "Not supported"
     assert auth.get_storage_mode() is CredentialStorageMode.MEMORY_ONLY

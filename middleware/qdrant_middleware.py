@@ -30,6 +30,7 @@ from middleware.qdrant_core.client import get_or_create_client_manager
 
 # Import qdrant_core modules
 from middleware.qdrant_core.config import QdrantConfig
+from middleware.qdrant_core.history import HistoryReader
 from middleware.qdrant_core.resource_handler import QdrantResourceHandler
 from middleware.qdrant_core.resources import setup_qdrant_resources
 from middleware.qdrant_core.search import QdrantSearchManager
@@ -568,46 +569,9 @@ class QdrantUnifiedMiddleware(Middleware):
         except Exception as e:
             logger.warning(f"Could not update ToolResponseProvider: {e}")
 
-    # Public API methods that delegate to managers
-    async def search(
-        self,
-        query: str,
-        limit: int = None,
-        score_threshold: float = None,
-        user_email: Optional[str] = None,
-    ) -> List[Dict]:
-        """Advanced search with query parsing support (delegates to search manager)."""
-        return await self.search_manager.search(
-            query, limit, score_threshold, user_email=user_email
-        )
-
-    async def search_responses(
-        self,
-        query: str,
-        filters: Dict = None,
-        limit: int = 10,
-        user_email: Optional[str] = None,
-    ) -> List[Dict]:
-        """Search stored responses with optional filters (delegates to search manager)."""
-        return await self.search_manager.search_responses(
-            query, filters, limit, user_email=user_email
-        )
-
-    async def get_analytics(
-        self, start_date=None, end_date=None, group_by="tool_name", user_email=None
-    ) -> Dict:
-        """Get analytics on stored tool responses (delegates to search manager)."""
-        return await self.search_manager.get_analytics(
-            start_date, end_date, group_by, user_email=user_email
-        )
-
-    async def get_response_by_id(
-        self, response_id: str, user_email: Optional[str] = None
-    ) -> Optional[Dict]:
-        """Get a specific response by its ID (delegates to search manager)."""
-        return await self.search_manager.get_response_by_id(
-            response_id, user_email=user_email
-        )
+    def history_for(self, user_email: Optional[str]) -> HistoryReader:
+        """One user's stored history (see ``QdrantSearchManager.for_user``)."""
+        return self.search_manager.for_user(user_email)
 
     # Legacy compatibility properties
     @property

@@ -230,7 +230,6 @@ def setup_all_middleware(
             mcp,
             enable_debug=True,
             target_tags=["gmail", "compose", "elicitation"],
-            qdrant_middleware=None,  # Will be set after Qdrant middleware is initialized
             template_middleware=template_middleware,
             default_enhancement_level=EnhancementLevel.CONTEXTUAL,
             dsl_tool_configs=dsl_configs,
@@ -324,13 +323,6 @@ def setup_all_middleware(
     logger.info("✅ Qdrant unified middleware created (async init via lifespan)")
     logger.info(f"🔧 Qdrant URL: {settings.qdrant_url}")
     logger.info(f"🔧 API Key configured: {bool(settings.qdrant_api_key)}")
-
-    # Connect sampling middleware to Qdrant
-    if sampling_middleware:
-        sampling_middleware.qdrant_middleware = qdrant_middleware
-        logger.info(
-            "🔗 Enhanced Sampling Middleware connected to Qdrant for historical context"
-        )
 
     # ─── 8. Profile Enrichment Middleware ───
     from lifespans import register_profile_middleware

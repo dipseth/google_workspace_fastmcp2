@@ -21,6 +21,7 @@ from middleware.tool_outcome import ToolOutcomeMiddleware, failure_message
         ({"success": False, "message": "nothing sent"}, "nothing sent"),
         ({"events": [], "count": 0, "error": "404"}, "404"),
         ({"status": "error", "message": "denied"}, "denied"),
+        ({"success": False, "error": "User declined", "cancelled": True}, None),
         ({"result": "❌ Drive API error: 404"}, "❌ Drive API error: 404"),
         ('{"success": false, "error": "x"}', "x"),
         ([{"type": "text", "text": '{"events": [], "error": "404"}'}], "404"),
