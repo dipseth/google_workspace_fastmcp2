@@ -38,7 +38,12 @@ from middleware.qdrant_core.dsl_types import (
     SearchV2Response,
     SearchV2ResultItem,
 )
-from middleware.qdrant_core.tenant import merge_tenant_filter
+from middleware.qdrant_core.tenant import (
+    TenantRequiredError,
+    merge_tenant_filter,
+    require_tenant,
+    verify_point_ownership,
+)
 
 if TYPE_CHECKING:
     from middleware.qdrant_core.client import QdrantClientManager
@@ -89,6 +94,7 @@ class SearchV2Executor:
             limit: Maximum results
             score_threshold: Minimum similarity score (semantic mode only)
             dry_run: If True, parse and build but don't execute
+            user_email: Authenticated user email; required unless dry_run
 
         Returns:
             SearchV2Response with results or error
@@ -122,6 +128,15 @@ class SearchV2Executor:
             )
 
         # Merge mandatory tenant filter so DSL cannot bypass user isolation
+        if not dry_run:
+            try:
+                user_email = require_tenant(user_email)
+            except TenantRequiredError as e:
+                return SearchV2Response(
+                    dsl_input=dsl,
+                    error=str(e),
+                    processing_time_ms=_elapsed_ms(start),
+                )
         if user_email:
             qdrant_filter = merge_tenant_filter(qdrant_filter, user_email)
 
@@ -237,6 +252,14 @@ class SearchV2Executor:
                 built_filter_repr=filter_repr,
                 processing_time_ms=_elapsed_ms(start),
             )
+
+        # Second check behind the query filter: prefetch stages carry filters of
+        # their own, written by the caller.
+        results = [
+            point
+            for point in results
+            if verify_point_ownership(getattr(point, "payload", None), user_email)
+        ]
 
         # 7. Format response
         items = self._format_results(results, query_type)

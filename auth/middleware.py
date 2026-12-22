@@ -2847,9 +2847,63 @@ class AuthMiddleware(Middleware):
         """Check if service injection is enabled."""
         return self._service_injection_enabled
 
+    def get_user_credential_status(self, user_email: str) -> Optional[Dict[str, Any]]:
+        """How one user's Workspace credentials are stored, without decrypting them.
+
+        Returns:
+            The fields of ``CredentialInfo`` in snake_case, or None when nothing
+            is stored for the user.
+        """
+        from datetime import datetime, timezone
+
+        from .google_auth import DEFAULT_TOKEN_GROUP, _normalize_email
+
+        normalized_email = _normalize_email(user_email)
+        safe_email = normalized_email.replace("@", "_at_").replace(".", "_")
+        creds_dir = Path(settings.credentials_dir)
+
+        # The file the current mode reads comes first; the others are leftovers
+        # from an earlier mode.
+        names = {
+            CredentialStorageMode.FILE_PLAINTEXT: f"{safe_email}_credentials.json",
+            CredentialStorageMode.FILE_ENCRYPTED: f"{safe_email}_credentials.enc",
+            CredentialStorageMode.MEMORY_WITH_BACKUP: f"{safe_email}_backup.enc",
+        }
+        current = names.pop(self._storage_mode, None)
+        candidates = ([current] if current else []) + list(names.values())
+        path = next(
+            (creds_dir / name for name in candidates if (creds_dir / name).exists()),
+            None,
+        )
+        in_memory = (
+            self._memory_key(normalized_email, DEFAULT_TOKEN_GROUP)
+            in self._memory_credentials
+        )
+        if path is None and not in_memory:
+            return None
+
+        stat = path.stat() if path else None
+        return {
+            "storage_mode": self._storage_mode.value,
+            "file_path": str(path) if path else None,
+            "file_exists": path is not None,
+            "in_memory": in_memory,
+            "is_encrypted": path is not None and path.suffix == ".enc",
+            "last_modified": (
+                datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
+                if stat
+                else None
+            ),
+            "file_size": stat.st_size if stat else None,
+        }
+
     def migrate_credentials(self, target_mode: CredentialStorageMode) -> Dict[str, str]:
         """
-        Migrate existing credentials to a different storage mode.
+        Migrate every user's credentials to a different storage mode.
+
+        The mode belongs to the server, not to a user. It changes only when every
+        user's credentials were carried over: switching with some left behind
+        would sign those users out.
 
         Args:
             target_mode: Target storage mode to migrate to
@@ -2884,12 +2938,11 @@ class AuthMiddleware(Middleware):
                     # Temporarily switch to target mode
                     old_mode = self._storage_mode
                     self._storage_mode = target_mode
-
-                    # Save using new mode
-                    self.save_credentials(user_email, credentials)
-
-                    # Restore original mode for next user
-                    self._storage_mode = old_mode
+                    try:
+                        self.save_credentials(user_email, credentials)
+                    finally:
+                        # Restore original mode for next user
+                        self._storage_mode = old_mode
 
                     results[user_email] = f"✅ Migrated to {target_mode.value}"
                 else:
@@ -2900,6 +2953,12 @@ class AuthMiddleware(Middleware):
                 logger.error(
                     f"Failed to migrate credentials for {redact_email(user_email)}: {e}"
                 )
+
+        if not all(result.startswith("✅") for result in results.values()):
+            logger.error(
+                f"Credential migration incomplete; staying in {self._storage_mode.value}"
+            )
+            return results
 
         # Update to target mode
         self._storage_mode = target_mode

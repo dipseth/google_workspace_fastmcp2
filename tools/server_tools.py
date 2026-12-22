@@ -12,6 +12,7 @@ Key Features:
 - Authentication status and session management
 """
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -381,7 +382,7 @@ async def manage_credentials(
 
         if action == "status":
             # Get credential status
-            summary = await auth_middleware.get_credential_summary(email)
+            summary = auth_middleware.get_user_credential_status(email)
             if summary:
                 credential_info = CredentialInfo(
                     storageMode=summary.get("storage_mode", "unknown"),
@@ -429,22 +430,41 @@ async def manage_credentials(
                     error=f"Valid options: FILE_PLAINTEXT, FILE_ENCRYPTED, MEMORY_ONLY, MEMORY_WITH_BACKUP",
                 )
 
-            # Get current storage mode before migration
-            current_summary = await auth_middleware.get_credential_summary(email)
-            previous_mode = (
-                current_summary.get("storage_mode") if current_summary else None
-            )
+            from auth.user_state import principal_email
+
+            if principal_email():
+                # The storage mode is server-wide, so this moves everyone's
+                # credentials: an operator's decision, not a signed-in user's.
+                return ManageCredentialsResponse(
+                    success=False,
+                    action=action,
+                    email=email,
+                    message=(
+                        "Migration changes the storage mode for every user of this "
+                        "server, so a signed-in user cannot run it. The operator can, "
+                        "with the server's shared key, or by setting "
+                        "CREDENTIAL_STORAGE_MODE."
+                    ),
+                    error="Server-wide operation",
+                )
+
+            previous_mode = auth_middleware.get_storage_mode().value
 
             # Perform migration
-            success = await auth_middleware.migrate_credentials(email, target_mode)
-            if success:
+            results = await asyncio.to_thread(
+                auth_middleware.migrate_credentials, target_mode
+            )
+            failed = {u: r for u, r in results.items() if not r.startswith("✅")}
+            if not failed:
                 return ManageCredentialsResponse(
                     success=True,
                     action=action,
                     email=email,
                     previousStorageMode=previous_mode,
                     newStorageMode=target_mode.value,
-                    message=f"Successfully migrated credentials to {target_mode.value} mode",
+                    message=(
+                        f"Migrated {len(results)} user(s) to {target_mode.value} mode"
+                    ),
                 )
             else:
                 return ManageCredentialsResponse(
@@ -452,9 +472,12 @@ async def manage_credentials(
                     action=action,
                     email=email,
                     previousStorageMode=previous_mode,
-                    newStorageMode=target_mode.value,
-                    message=f"Failed to migrate credentials to {target_mode.value} mode",
-                    error="Migration operation failed",
+                    newStorageMode=previous_mode,
+                    message=(
+                        f"{len(failed)} of {len(results)} user(s) could not be migrated, "
+                        f"so the server stays in {previous_mode} mode"
+                    ),
+                    error="Migration incomplete",
                 )
 
         elif action == "summary":
@@ -623,7 +646,7 @@ def setup_server_tools(mcp: FastMCP) -> None:
     @mcp.tool(
         name="manage_credentials",
         description=(
-            "Inspect or change how one user's Google OAuth credentials are stored: 'status' and 'summary' report state, 'migrate' moves between storage modes (FILE_PLAINTEXT, FILE_ENCRYPTED, MEMORY_ONLY, MEMORY_WITH_BACKUP), 'delete' removes stored credentials.\n"
+            "Inspect or change how Google OAuth credentials are stored: 'status' and 'summary' report state, 'migrate' moves the whole server (every user) to another storage mode (FILE_PLAINTEXT, FILE_ENCRYPTED, MEMORY_ONLY, MEMORY_WITH_BACKUP) and is refused for a signed-in user, 'delete' removes stored credentials.\n"
             "Use when: auditing or changing credential storage. For overall server health, use health_check; to (re)authenticate a user, use start_google_auth.\n"
             "Behavior: DESTRUCTIVE for action='delete' — the user's stored credentials are permanently removed with no undo, and they must re-run start_google_auth. 'migrate' rewrites credentials into the new mode; MEMORY_ONLY modes do not survive a server restart.\n"
             "Returns: structured result with the action outcome and current storage mode. Errors: no credentials found for the email; invalid new_storage_mode when action='migrate'."
@@ -688,6 +711,22 @@ def setup_server_tools(mcp: FastMCP) -> None:
                 email="",
                 message="No target account: provide 'email' (or authenticate so user_google_email is injected).",
                 error="Missing email",
+            )
+
+        # AuthMiddleware checks user_google_email but not this tool's own `email`.
+        from auth.user_api_keys import get_accessible_emails
+        from auth.user_state import principal_email
+
+        caller = principal_email()
+        if caller and target_email.lower().strip() not in {
+            e.lower() for e in get_accessible_emails(caller)
+        }:
+            return ManageCredentialsResponse(
+                success=False,
+                action=action,
+                email=target_email,
+                message=f"You are signed in as {caller} and can only manage your own credentials.",
+                error="Not your account",
             )
         return await manage_credentials(target_email, action, new_storage_mode)
 

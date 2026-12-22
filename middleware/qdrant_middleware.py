@@ -542,26 +542,44 @@ class QdrantUnifiedMiddleware(Middleware):
 
     # Public API methods that delegate to managers
     async def search(
-        self, query: str, limit: int = None, score_threshold: float = None
+        self,
+        query: str,
+        limit: int = None,
+        score_threshold: float = None,
+        user_email: Optional[str] = None,
     ) -> List[Dict]:
         """Advanced search with query parsing support (delegates to search manager)."""
-        return await self.search_manager.search(query, limit, score_threshold)
+        return await self.search_manager.search(
+            query, limit, score_threshold, user_email=user_email
+        )
 
     async def search_responses(
-        self, query: str, filters: Dict = None, limit: int = 10
+        self,
+        query: str,
+        filters: Dict = None,
+        limit: int = 10,
+        user_email: Optional[str] = None,
     ) -> List[Dict]:
         """Search stored responses with optional filters (delegates to search manager)."""
-        return await self.search_manager.search_responses(query, filters, limit)
+        return await self.search_manager.search_responses(
+            query, filters, limit, user_email=user_email
+        )
 
     async def get_analytics(
-        self, start_date=None, end_date=None, group_by="tool_name"
+        self, start_date=None, end_date=None, group_by="tool_name", user_email=None
     ) -> Dict:
         """Get analytics on stored tool responses (delegates to search manager)."""
-        return await self.search_manager.get_analytics(start_date, end_date, group_by)
+        return await self.search_manager.get_analytics(
+            start_date, end_date, group_by, user_email=user_email
+        )
 
-    async def get_response_by_id(self, response_id: str) -> Optional[Dict]:
+    async def get_response_by_id(
+        self, response_id: str, user_email: Optional[str] = None
+    ) -> Optional[Dict]:
         """Get a specific response by its ID (delegates to search manager)."""
-        return await self.search_manager.get_response_by_id(response_id)
+        return await self.search_manager.get_response_by_id(
+            response_id, user_email=user_email
+        )
 
     # Legacy compatibility properties
     @property

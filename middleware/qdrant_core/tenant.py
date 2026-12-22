@@ -17,6 +17,89 @@ from config.enhanced_logging import setup_logger
 logger = setup_logger()
 
 # ---------------------------------------------------------------------------
+# Who is asking
+# ---------------------------------------------------------------------------
+
+
+class TenantRequiredError(PermissionError):
+    """Stored history was read without saying whose history it is."""
+
+
+class _AllUsers:
+    """Type of :data:`ALL_USERS`."""
+
+    def __repr__(self) -> str:
+        return "ALL_USERS"
+
+
+# Passed instead of an email by server-internal code that needs totals across
+# users. Never pass it from a tool or a resource: whatever it returns must not
+# reach a caller except as an aggregate.
+ALL_USERS = _AllUsers()
+
+
+def require_tenant(user_email: Optional[str]) -> str:
+    """Return *user_email*, or raise when there is no user to scope the read to.
+
+    A missing identity must end the read. Treating it as "no filter" is how one
+    user's stored responses became readable by another.
+    """
+    if (
+        not isinstance(user_email, str)
+        or not user_email.strip()
+        or user_email.strip().lower() == "unknown"
+    ):
+        raise TenantRequiredError(
+            "Stored history belongs to a user, and this request has no signed-in "
+            "user. Authenticate with Google first (start_google_auth)."
+        )
+    return user_email.strip()
+
+
+async def resolve_history_user(requested: Optional[str] = None) -> str:
+    """The user whose stored history the current request may read.
+
+    A token that names a user reads that user's history and no other, whatever
+    ``user_google_email`` says. Where the wire carries no per-user identity (a
+    tokenless stdio deploy, or the shared ``MCP_API_KEY``), *requested* is used:
+    AuthMiddleware has already checked it. A token that names someone but has no
+    email is refused rather than given the server account's history.
+
+    Raises:
+        TenantRequiredError: When no user can be established.
+    """
+    from auth.context import get_user_email_context
+    from auth.user_state import is_shared_key, principal_email, principal_id
+
+    email = principal_email()
+    if email:
+        return email
+    if principal_id() is None or is_shared_key():
+        return require_tenant(requested or await get_user_email_context())
+    return require_tenant(None)
+
+
+def server_collections(config=None) -> set[str]:
+    """Names of the Qdrant collections this server owns.
+
+    The cluster may hold other projects' collections; those are neither listed
+    nor searchable through this server.
+    """
+    from config.settings import settings
+
+    names = {
+        settings.tool_collection,
+        settings.card_collection,
+        settings.relationship_collection,
+        settings.receipt_collection,
+        settings.sampling_cache_collection,
+    }
+    if config is not None:
+        names.add(config.collection_name)
+    return {name for name in names if name}
+
+
+# ---------------------------------------------------------------------------
 # Application-level tenant filter helpers
 # ---------------------------------------------------------------------------
 

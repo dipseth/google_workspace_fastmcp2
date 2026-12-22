@@ -48,6 +48,7 @@ from auth.scope_registry import ScopeRegistry
 from config.enhanced_logging import setup_logger
 from config.settings import settings
 from middleware.qdrant_core.client import get_or_create_client_manager
+from middleware.qdrant_core.tenant import ALL_USERS
 
 logger = setup_logger()
 
@@ -211,8 +212,10 @@ class DynamicInstructionsBuilder:
                 logger.debug("📊 Search manager not available")
                 return None
 
-            # Get analytics grouped by tool_name
-            analytics = await search_manager.get_analytics(group_by="tool_name")
+            # Totals across users; only counts reach the instructions
+            analytics = await search_manager.get_analytics(
+                group_by="tool_name", user_email=ALL_USERS
+            )
 
             if analytics and not analytics.get("error"):
                 logger.info(
@@ -243,7 +246,9 @@ class DynamicInstructionsBuilder:
                 return None
 
             # Get analytics grouped by service field
-            analytics = await search_manager.get_analytics(group_by="service")
+            analytics = await search_manager.get_analytics(
+                group_by="service", user_email=ALL_USERS
+            )
 
             if analytics and not analytics.get("error"):
                 return analytics

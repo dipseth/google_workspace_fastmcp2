@@ -82,6 +82,7 @@ from . import (
     extract_service_from_tool,
     parse_unified_query,
 )
+from .tenant import resolve_history_user, server_collections
 
 if TYPE_CHECKING:
     from middleware.qdrant_core.dsl_executor import SearchV2Executor
@@ -399,6 +400,21 @@ def setup_enhanced_qdrant_tools(
                 )
 
             target_collection = collection or _client_manager.config.collection_name
+            allowed_collections = server_collections(_client_manager.config)
+            if target_collection not in allowed_collections:
+                return QdrantToolSearchResponse(
+                    results=[],
+                    query=query,
+                    query_type="error",
+                    total_results=0,
+                    collection_name=target_collection,
+                    error=(
+                        f"Unknown collection '{target_collection}'. "
+                        f"Available: {', '.join(sorted(allowed_collections))}"
+                    ),
+                )
+
+            history_user = await resolve_history_user(user_google_email)
             raw_results: List[Dict[str, Any]] = []
 
             # Audit log for search operations
@@ -406,7 +422,7 @@ def setup_enhanced_qdrant_tools(
 
             log_security_event(
                 "qdrant_search",
-                user_email=user_google_email,
+                user_email=history_user,
                 details={
                     "collection": target_collection,
                     "has_dsl": filter_dsl is not None,
@@ -430,7 +446,7 @@ def setup_enhanced_qdrant_tools(
                     limit=limit,
                     score_threshold=score_threshold,
                     dry_run=dry_run,
-                    user_email=user_google_email,
+                    user_email=history_user,
                 )
 
                 # Convert V2 results to unified format
@@ -469,7 +485,7 @@ def setup_enhanced_qdrant_tools(
                     negative_point_ids=negative_point_ids,
                     query_type="recommend",
                     collection=target_collection,
-                    user_email=user_google_email,
+                    user_email=history_user,
                 )
 
             # 2) Query-based modes (overview / service_history / general)
@@ -488,7 +504,7 @@ def setup_enhanced_qdrant_tools(
                     # Get analytics/overview data and adapt to search result format
                     try:
                         analytics = await _search_manager.get_analytics(
-                            user_email=user_google_email,
+                            user_email=history_user,
                         )
                         if analytics and "groups" in analytics:
                             for group_name, group_data in list(
@@ -523,7 +539,7 @@ def setup_enhanced_qdrant_tools(
                         score_threshold=score_threshold,
                         query_type="service_history",
                         collection=target_collection,
-                        user_email=user_google_email,
+                        user_email=history_user,
                     )
 
                 else:
@@ -534,7 +550,7 @@ def setup_enhanced_qdrant_tools(
                         score_threshold=score_threshold,
                         query_type="general",
                         collection=target_collection,
-                        user_email=user_google_email,
+                        user_email=history_user,
                     )
 
             # 3) Format results with service metadata
@@ -711,11 +727,15 @@ def setup_enhanced_qdrant_tools(
                     error="no_ids",
                 )
 
+            history_user = await resolve_history_user(user_google_email)
+
             # Single-ID fast path (backwards compatible behavior)
             if len(ids_to_fetch) == 1:
                 single_id = ids_to_fetch[0]
 
-                response_data = await _search_manager.get_response_by_id(single_id)
+                response_data = await _search_manager.get_response_by_id(
+                    single_id, user_email=history_user
+                )
 
                 if not response_data:
                     return QdrantFetchResponse(
@@ -830,7 +850,9 @@ def setup_enhanced_qdrant_tools(
                 )
 
             # Batch path: fetch multiple IDs and aggregate
-            responses_by_id = await _search_manager.get_responses_by_ids(ids_to_fetch)
+            responses_by_id = await _search_manager.get_responses_by_ids(
+                ids_to_fetch, user_email=history_user
+            )
 
             if not responses_by_id:
                 return QdrantFetchResponse(
@@ -1065,7 +1087,12 @@ def setup_enhanced_qdrant_tools(
             if user_email:
                 filters["user_email"] = user_email
 
-            results = await _search_manager.search_responses(query, filters, limit)
+            results = await _search_manager.search_responses(
+                query,
+                filters,
+                limit,
+                user_email=await resolve_history_user(user_google_email),
+            )
             return json.dumps({"results": results, "count": len(results)}, indent=2)
         except Exception as e:
             return f"Search failed: {str(e)}"
@@ -1107,7 +1134,12 @@ def setup_enhanced_qdrant_tools(
             start_dt = datetime.fromisoformat(start_date) if start_date else None
             end_dt = datetime.fromisoformat(end_date) if end_date else None
 
-            analytics = await _search_manager.get_analytics(start_dt, end_dt, group_by)
+            analytics = await _search_manager.get_analytics(
+                start_dt,
+                end_dt,
+                group_by,
+                user_email=await resolve_history_user(user_google_email),
+            )
 
             if summary_only and isinstance(analytics, dict) and "groups" in analytics:
                 # Create a summarized version to reduce token usage
@@ -1184,7 +1216,9 @@ def setup_enhanced_qdrant_tools(
             JSON string with full response details (raw format)
         """
         try:
-            details = await _search_manager.get_response_by_id(point_id)
+            details = await _search_manager.get_response_by_id(
+                point_id, user_email=await resolve_history_user(user_google_email)
+            )
             if details:
                 return json.dumps(details, indent=2)
             else:

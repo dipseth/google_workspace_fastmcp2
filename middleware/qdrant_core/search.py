@@ -22,7 +22,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from config.enhanced_logging import setup_logger
+from config.enhanced_logging import redact_email, setup_logger
 
 from .client import QdrantClientManager
 from .config import CollectionSchema
@@ -32,7 +32,12 @@ from .query_parser import (
     parse_search_query,
     parse_unified_query,
 )
-from .tenant import merge_tenant_filter, verify_point_ownership
+from .tenant import (
+    ALL_USERS,
+    merge_tenant_filter,
+    require_tenant,
+    verify_point_ownership,
+)
 
 logger = setup_logger()
 
@@ -217,11 +222,14 @@ class QdrantSearchManager:
             query_type: Optional hint for named vector routing in named-vectors schema
                         ('overview', 'service_history', 'general', 'recommend')
             collection: Optional collection name override. Uses default if not provided.
-            user_email: Authenticated user email for mandatory tenant filtering.
+            user_email: Authenticated user email. Required: a search without one
+                raises TenantRequiredError instead of reading every user's data.
 
         Returns:
             List of matching responses with scores and metadata
         """
+        user_email = require_tenant(user_email)
+
         # Ensure client is initialized
         if not self.client_manager.is_initialized:
             await self.client_manager.initialize()
@@ -245,9 +253,7 @@ class QdrantSearchManager:
                 )
 
                 # Build tenant filter for recommendation searches
-                rec_filter = (
-                    merge_tenant_filter(None, user_email) if user_email else None
-                )
+                rec_filter = merge_tenant_filter(None, user_email)
                 search_results = await self._execute_recommend_search(
                     positive_ids=positive_point_ids or [],
                     negative_ids=negative_point_ids or [],
@@ -291,13 +297,13 @@ class QdrantSearchManager:
                             if points:
                                 point = points[0]
                                 # Post-filter: ensure the point belongs to the
-                                # authenticated user when tenant filtering is active.
-                                if user_email and not verify_point_ownership(
+                                # authenticated user.
+                                if not verify_point_ownership(
                                     point.payload, user_email
                                 ):
                                     logger.warning(
                                         f"🚫 ID lookup blocked: point {point.id} "
-                                        f"does not belong to {user_email}"
+                                        f"does not belong to {redact_email(user_email)}"
                                     )
                                 else:
                                     search_results = [
@@ -354,11 +360,8 @@ class QdrantSearchManager:
                                 )
                                 qdrant_filter = None
 
-                        # Inject mandatory tenant filter when user_email is provided
-                        if user_email:
-                            qdrant_filter = merge_tenant_filter(
-                                qdrant_filter, user_email
-                            )
+                        # Inject mandatory tenant filter
+                        qdrant_filter = merge_tenant_filter(qdrant_filter, user_email)
 
                         # Perform semantic search if there's a semantic query
                         if parsed_query["semantic_query"]:
@@ -434,10 +437,8 @@ class QdrantSearchManager:
                                             return []
 
                                         # Retry without user filters — but KEEP tenant filter
-                                        fallback_filter = (
-                                            merge_tenant_filter(None, user_email)
-                                            if user_email
-                                            else None
+                                        fallback_filter = merge_tenant_filter(
+                                            None, user_email
                                         )
                                         search_results = (
                                             await self._execute_semantic_search(
@@ -513,6 +514,7 @@ class QdrantSearchManager:
                             # Use helper method for consistent query_points usage
                             search_results = await self._execute_semantic_search(
                                 query_embedding=query_embedding,
+                                qdrant_filter=qdrant_filter,
                                 limit=limit,
                                 score_threshold=score_threshold,
                                 using=using,
@@ -537,6 +539,10 @@ class QdrantSearchManager:
                     payload = result.get("payload", {})
                     result_id = str(result.get("id", "unknown"))
                     score = result.get("score", 0.0)
+
+                # Second check behind the query filter
+                if not verify_point_ownership(payload, user_email):
+                    continue
 
                 # Get response data from payload - handle different storage formats
                 response_data = None
@@ -626,7 +632,11 @@ class QdrantSearchManager:
             raise
 
     async def search_responses(
-        self, query: str, filters: Dict = None, limit: int = 10
+        self,
+        query: str,
+        filters: Dict = None,
+        limit: int = 10,
+        user_email: Optional[str] = None,
     ) -> List[Dict]:
         """
         Search stored responses with optional filters.
@@ -635,13 +645,15 @@ class QdrantSearchManager:
             query: Natural language search query
             filters: Dictionary of filter criteria
             limit: Maximum number of results
+            user_email: Authenticated user email (required)
 
         Returns:
             List of matching responses
         """
+        user_email = require_tenant(user_email)
         try:
             # Use the existing search method and apply filters
-            results = await self.search(query, limit=limit)
+            results = await self.search(query, limit=limit, user_email=user_email)
 
             if filters:
                 filtered_results = []
@@ -672,7 +684,7 @@ class QdrantSearchManager:
         start_date=None,
         end_date=None,
         group_by="tool_name",
-        user_email: Optional[str] = None,
+        user_email: Any = None,
     ) -> Dict:
         """
         Get comprehensive analytics on stored tool responses including point IDs and detailed metrics.
@@ -681,11 +693,15 @@ class QdrantSearchManager:
             start_date: Start date filter (datetime object)
             end_date: End date filter (datetime object)
             group_by: Field to group results by (tool_name, user_email, etc.)
-            user_email: Authenticated user email for mandatory tenant filtering.
+            user_email: Authenticated user email (required), or ALL_USERS for
+                server-internal totals.
 
         Returns:
             Enhanced analytics data dictionary with point_ids and detailed metrics
         """
+        if user_email is not ALL_USERS:
+            user_email = require_tenant(user_email)
+
         # Ensure client is initialized
         if not self.client_manager.is_initialized:
             await self.client_manager.initialize()
@@ -697,9 +713,10 @@ class QdrantSearchManager:
             # Get all points from the collection
             _, qdrant_models = get_qdrant_imports()
 
-            # Build tenant filter for analytics when user_email is provided
             analytics_filter = (
-                merge_tenant_filter(None, user_email) if user_email else None
+                None
+                if user_email is ALL_USERS
+                else merge_tenant_filter(None, user_email)
             )
 
             # Scroll through all points in the collection (get more if needed)
@@ -1018,16 +1035,22 @@ class QdrantSearchManager:
 
         return search_response.points
 
-    async def get_response_by_id(self, response_id: str) -> Optional[Dict]:
+    async def get_response_by_id(
+        self, response_id: str, user_email: Optional[str] = None
+    ) -> Optional[Dict]:
         """
         Get a specific response by its ID.
 
         Args:
             response_id: UUID of the stored response
+            user_email: Authenticated user email (required)
 
         Returns:
-            Response data or None if not found
+            Response data, or None if there is no such response or it belongs to
+            someone else (the two look the same to the caller)
         """
+        user_email = require_tenant(user_email)
+
         # Ensure client is initialized
         if not self.client_manager.is_initialized:
             await self.client_manager.initialize()
@@ -1056,6 +1079,12 @@ class QdrantSearchManager:
                 return None
 
             payload = point[0].payload
+            if not verify_point_ownership(payload, user_email):
+                logger.warning(
+                    f"🚫 Fetch blocked: point {search_id} does not belong to "
+                    f"{redact_email(user_email)}"
+                )
+                return None
 
             # Get response data from payload - handle different storage formats
             response_data = None
@@ -1118,40 +1147,49 @@ class QdrantSearchManager:
             logger.error(f"❌ Failed to get response by ID: {e}")
             return {"error": str(e)}
 
-    async def get_responses_by_ids(self, response_ids: List[str]) -> Dict[str, Dict]:
+    async def get_responses_by_ids(
+        self, response_ids: List[str], user_email: Optional[str] = None
+    ) -> Dict[str, Dict]:
         """
         Batch retrieve multiple responses by their IDs.
 
         Args:
             response_ids: List of Qdrant point IDs
+            user_email: Authenticated user email (required)
 
         Returns:
             Dict mapping point_id -&gt; response data (same shape as get_response_by_id)
         """
+        user_email = require_tenant(user_email)
         results: Dict[str, Dict] = {}
         if not response_ids:
             return results
 
         for rid in response_ids:
             try:
-                data = await self.get_response_by_id(rid)
+                data = await self.get_response_by_id(rid, user_email=user_email)
                 if data is not None:
                     results[rid] = data
             except Exception as e:
                 logger.error(f"❌ Failed to get response for ID {rid}: {e}")
         return results
 
-    async def unified_search_core(self, query: str, limit: int = 10) -> Dict:
+    async def unified_search_core(
+        self, query: str, limit: int = 10, user_email: Optional[str] = None
+    ) -> Dict:
         """
         Core unified search function with intelligent query routing.
 
         Args:
             query: Search query string
             limit: Maximum number of results
+            user_email: Authenticated user email (required)
 
         Returns:
             Dictionary in OpenAI MCP format with 'results' array
         """
+        user_email = require_tenant(user_email)
+
         # Parse query using enhanced parser
         parsed_query = parse_unified_query(query)
         logger.info(
@@ -1162,7 +1200,7 @@ class QdrantSearchManager:
         if parsed_query["capability"] == "overview":
             # Get analytics/overview data
             try:
-                analytics = await self.get_analytics()
+                analytics = await self.get_analytics(user_email=user_email)
                 if analytics and "groups" in analytics:
                     # Convert analytics to search result format
                     results = []
@@ -1202,7 +1240,9 @@ class QdrantSearchManager:
             search_query = search_query.strip() or query
 
             try:
-                results = await self.search(search_query, limit=limit)
+                results = await self.search(
+                    search_query, limit=limit, user_email=user_email
+                )
                 return await format_search_results(self, results, parsed_query)
             except Exception as e:
                 logger.error(f"❌ Service history search failed: {e}")
@@ -1211,7 +1251,7 @@ class QdrantSearchManager:
         else:
             # General search - use existing search functionality
             try:
-                results = await self.search(query, limit=limit)
+                results = await self.search(query, limit=limit, user_email=user_email)
                 return await format_search_results(self, results, parsed_query)
             except Exception as e:
                 logger.error(f"❌ General search failed: {e}")
@@ -1238,7 +1278,7 @@ class QdrantSearchManager:
             )
 
             # Get analytics for additional metrics
-            analytics = await self.get_analytics()
+            analytics = await self.get_analytics(user_email=ALL_USERS)
 
             stats = {
                 "collection_name": self.config.collection_name,
@@ -1301,7 +1341,9 @@ class QdrantSearchManager:
 
 
 # Legacy function for backward compatibility with the main middleware
-async def _unified_search_core(middleware, query: str, limit: int = 10) -> Dict:
+async def _unified_search_core(
+    middleware, query: str, limit: int = 10, user_email: Optional[str] = None
+) -> Dict:
     """
     Legacy wrapper function for unified search to maintain compatibility.
 
@@ -1309,13 +1351,16 @@ async def _unified_search_core(middleware, query: str, limit: int = 10) -> Dict:
         middleware: QdrantUnifiedMiddleware instance (for compatibility)
         query: Search query string
         limit: Maximum number of results
+        user_email: Authenticated user email (required)
 
     Returns:
         Dictionary in OpenAI MCP format with 'results' array
     """
     # Check if middleware has a search_manager attribute
     if hasattr(middleware, "search_manager"):
-        return await middleware.search_manager.unified_search_core(query, limit)
+        return await middleware.search_manager.unified_search_core(
+            query, limit, user_email=user_email
+        )
 
     # Fallback: create a temporary search manager
     logger.warning(
@@ -1326,4 +1371,4 @@ async def _unified_search_core(middleware, query: str, limit: int = 10) -> Dict:
         if hasattr(middleware, "client_manager")
         else middleware
     )
-    return await search_manager.unified_search_core(query, limit)
+    return await search_manager.unified_search_core(query, limit, user_email=user_email)

@@ -1,0 +1,266 @@
+"""Stored tool history is readable only by the user it belongs to.
+
+Runs the real managers against an in-memory Qdrant holding two users' points.
+"""
+
+import json
+import uuid
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import numpy as np
+import pytest
+from fastmcp import FastMCP
+from qdrant_client import QdrantClient, models
+
+from middleware.qdrant_core import tools as qdrant_tools
+from middleware.qdrant_core.config import QdrantConfig
+from middleware.qdrant_core.resource_handler import QdrantResourceHandler
+from middleware.qdrant_core.search import QdrantSearchManager
+from middleware.qdrant_core.tenant import (
+    ALL_USERS,
+    TenantRequiredError,
+    resolve_history_user,
+)
+
+ALICE = "alice@example.com"
+BOB = "bob@example.com"
+SECRET = "bob-private-mail-body"
+COLLECTION = "mcp_tool_responses"
+FOREIGN = "another_projects_collection"
+
+
+def _point(owner: str, body: str) -> models.PointStruct:
+    now = datetime.now(timezone.utc).isoformat()
+    return models.PointStruct(
+        id=str(uuid.uuid4()),
+        vector=[1.0, 0.0],
+        payload={
+            "tool_name": "get_gmail_message_content",
+            "user_email": owner,
+            "user_id": owner,
+            "timestamp": now,
+            "session_id": "s",
+            "payload_type": "tool_response",
+            "compressed": False,
+            "data": None,
+            "response_data": {
+                "tool_name": "get_gmail_message_content",
+                "arguments": {},
+                "response": {"body": body},
+                "timestamp": now,
+                "user_email": owner,
+                "payload_type": "tool_response",
+            },
+        },
+    )
+
+
+@pytest.fixture
+def env(monkeypatch):
+    client = QdrantClient(":memory:")
+    for name in (COLLECTION, FOREIGN):
+        client.create_collection(
+            name,
+            vectors_config=models.VectorParams(size=2, distance=models.Distance.DOT),
+        )
+    alice, bob = _point(ALICE, "alice-mail"), _point(BOB, SECRET)
+    client.upsert(COLLECTION, [alice, bob])
+    client.upsert(FOREIGN, [_point(ALICE, "elsewhere")])
+
+    manager = MagicMock()
+    manager.client = client
+    manager.config = QdrantConfig(collection_name=COLLECTION)
+    manager.is_initialized = manager.is_available = True
+    manager.initialize = AsyncMock()
+    manager.embedder.embed = lambda texts: [np.array([1.0, 0.0]) for _ in texts]
+    manager.parse_tool_response_payload = lambda payload: dict(payload)
+    manager.discovered_url = "memory"
+
+    who = SimpleNamespace(email=ALICE)
+
+    async def _context_email():
+        return who.email
+
+    monkeypatch.setattr("auth.context.get_user_email_context", _context_email)
+    search = QdrantSearchManager(manager)
+    return SimpleNamespace(
+        manager=manager,
+        search=search,
+        resources=QdrantResourceHandler(manager, search),
+        alice_id=alice.id,
+        bob_id=bob.id,
+        who=who,
+    )
+
+
+# -- manager layer -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query", ["mail body", "", "   ", "tool:get_gmail_message_content"]
+)
+async def test_search_returns_only_own_points(env, query):
+    """A blank query used to skip the filter."""
+    results = await env.search.search(query, user_email=ALICE)
+    assert [r["id"] for r in results] == [env.alice_id]
+
+
+async def test_id_lookup_of_someone_elses_point_is_empty(env):
+    assert await env.search.search(f"id:{env.bob_id}", user_email=ALICE) == []
+
+
+async def test_get_response_by_id_checks_the_owner(env):
+    assert await env.search.get_response_by_id(env.bob_id, user_email=ALICE) is None
+    own = await env.search.get_response_by_id(env.alice_id, user_email=ALICE)
+    assert own["response"] == {"body": "alice-mail"}
+
+
+async def test_batch_fetch_drops_other_users_points(env):
+    got = await env.search.get_responses_by_ids(
+        [env.alice_id, env.bob_id], user_email=ALICE
+    )
+    assert set(got) == {env.alice_id}
+
+
+async def test_analytics_covers_one_user_unless_told_otherwise(env):
+    mine = await env.search.get_analytics(group_by="user_email", user_email=ALICE)
+    assert set(mine["groups"]) == {ALICE}
+    everyone = await env.search.get_analytics(user_email=ALL_USERS)
+    assert everyone["total_responses"] == 2
+
+
+@pytest.mark.parametrize("missing", [None, "", "unknown"])
+async def test_a_read_without_a_user_is_refused(env, missing):
+    for call in (
+        env.search.search("x", user_email=missing),
+        env.search.search_responses("x", user_email=missing),
+        env.search.get_analytics(user_email=missing),
+        env.search.get_response_by_id(env.alice_id, user_email=missing),
+        env.search.get_responses_by_ids([env.alice_id], user_email=missing),
+        env.search.unified_search_core("x", user_email=missing),
+    ):
+        with pytest.raises(TenantRequiredError):
+            await call
+
+
+# -- tools -------------------------------------------------------------------
+
+
+@pytest.fixture
+def mcp(env, monkeypatch):
+    # Only used for the DSL grammar in a tool description; building it loads the
+    # embedding model.
+    def _no_wrapper():
+        raise RuntimeError("not needed here")
+
+    monkeypatch.setattr(
+        "middleware.qdrant_core.qdrant_models_wrapper.get_qdrant_models_wrapper",
+        _no_wrapper,
+    )
+    server = FastMCP("t")
+    qdrant_tools.setup_enhanced_qdrant_tools(
+        server, SimpleNamespace(client_manager=env.manager, search_manager=env.search)
+    )
+    return server
+
+
+@pytest.mark.parametrize(
+    "tool,args",
+    [
+        ("fetch", {"point_id": "BOB"}),
+        ("fetch", {"point_id": "ALICE", "point_ids": ["BOB"]}),
+        ("get_response_details", {"point_id": "BOB"}),
+        ("get_tool_analytics", {"group_by": "user_email"}),
+        ("get_tool_analytics", {"summary_only": False}),
+        ("search_tool_history", {"query": "mail"}),
+        ("search_tool_history", {"query": "mail", "user_email": BOB}),
+        ("qdrant_search", {"query": "mail"}),
+        ("qdrant_search", {"query": ""}),
+        ("qdrant_search", {"query": "overview"}),
+    ],
+)
+async def test_tools_never_show_another_users_history(env, mcp, tool, args):
+    ids = {"BOB": env.bob_id, "ALICE": env.alice_id}
+    args = {
+        k: [ids.get(x, x) for x in v]
+        if isinstance(v, list)
+        else ids.get(v, v)
+        if isinstance(v, str)
+        else v
+        for k, v in args.items()
+    }
+    args["user_google_email"] = ALICE
+    out = str((await mcp.call_tool(tool, args)).content)
+    assert SECRET not in out
+    assert "failed" not in out.lower() and "signed-in" not in out
+    if args.get("point_id") != env.bob_id and args.get("user_email") != BOB:
+        assert env.bob_id not in out
+
+
+async def test_search_refuses_other_projects_collections(env, mcp):
+    out = await mcp.call_tool(
+        "qdrant_search",
+        {"query": "x", "collection": FOREIGN, "user_google_email": ALICE},
+    )
+    assert "Unknown collection" in str(out.content)
+
+
+# -- identity ----------------------------------------------------------------
+
+
+async def test_a_token_naming_a_user_wins_over_the_argument(monkeypatch):
+    monkeypatch.setattr("auth.user_state.principal_email", lambda: ALICE)
+    assert await resolve_history_user(BOB) == ALICE
+
+
+async def test_a_token_without_an_email_is_refused(env, monkeypatch):
+    monkeypatch.setattr("auth.user_state.principal_email", lambda: None)
+    monkeypatch.setattr("auth.user_state.principal_id", lambda: "sub:github")
+    with pytest.raises(TenantRequiredError):
+        await resolve_history_user(BOB)
+
+
+# -- resources ---------------------------------------------------------------
+
+
+def _dump(result) -> str:
+    return json.dumps(
+        result if isinstance(result, dict) else result.model_dump(), default=str
+    )
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "qdrant://cache",
+        f"qdrant://collection/{COLLECTION}/responses/recent",
+        f"qdrant://collection/{COLLECTION}/ALICE",
+        f"qdrant://collection/{COLLECTION}/BOB",
+        f"qdrant://search/{COLLECTION}/mail",
+        "qdrant://search/mail",
+    ],
+)
+async def test_resources_show_only_own_history(env, uri):
+    uri = uri.replace("ALICE", env.alice_id).replace("BOB", env.bob_id)
+    out = _dump(await env.resources.handle_qdrant_resource(uri))
+    assert SECRET not in out and BOB not in out
+    if env.bob_id in uri:
+        assert '"point_exists": false' in out
+    else:
+        assert env.alice_id in out
+
+    env.who.email = None
+    refused = _dump(await env.resources.handle_qdrant_resource(uri))
+    assert "signed-in" in refused and env.alice_id not in refused.replace(uri, "")
+
+
+async def test_collections_list_hides_other_projects(env):
+    for uri in ("collections/list", f"collection/{COLLECTION}/info"):
+        out = _dump(await env.resources.handle_qdrant_resource(f"qdrant://{uri}"))
+        assert COLLECTION in out and FOREIGN not in out
+    out = _dump(
+        await env.resources.handle_qdrant_resource(f"qdrant://collection/{FOREIGN}/x")
+    )
+    assert "not found" in out and "elsewhere" not in out

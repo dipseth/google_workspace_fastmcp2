@@ -210,7 +210,9 @@ class QdrantToolSearchResponse(BaseModel):
         description="Type of query (semantic, service_history, dsl, etc.)"
     )
     total_results: int = Field(description="Number of results found")
-    processing_time_ms: float = Field(description="Time taken to process the search")
+    processing_time_ms: float = Field(
+        default=0.0, description="Time taken to process the search"
+    )
     collection_name: str = Field(description="Qdrant collection name")
     error: Optional[str] = Field(
         default=None, description="Error message if search failed"
