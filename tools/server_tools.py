@@ -15,6 +15,7 @@ Key Features:
 import asyncio
 import json
 import os
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from fastmcp import Context, FastMCP
@@ -48,6 +49,13 @@ from tools.server_types import (
 )
 
 logger = setup_logger()
+
+
+def _server_version() -> str:
+    try:
+        return version("google-workspace-unlimited")
+    except PackageNotFoundError:
+        return "0.0.0-dev"
 
 
 async def check_oauth_flows_health(google_auth_provider: Optional[Any] = None) -> str:
@@ -308,7 +316,7 @@ async def health_check(
             status=status,
             healthy=healthy,
             serverName=settings.server_name,
-            serverVersion="1.0.0",
+            serverVersion=_server_version(),
             host=settings.server_host,
             port=settings.server_port,
             oauthConfigured=oauth_configured,
@@ -327,7 +335,7 @@ async def health_check(
             status="unhealthy",
             healthy=False,
             serverName=settings.server_name,
-            serverVersion="1.0.0",
+            serverVersion=_server_version(),
             host=settings.server_host,
             port=settings.server_port,
             oauthConfigured=False,

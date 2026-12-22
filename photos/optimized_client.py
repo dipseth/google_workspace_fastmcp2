@@ -232,10 +232,8 @@ class OptimizedPhotosClient:
         page_token = None
 
         while len(all_albums) < max_albums:
-            page_size = min(50, max_albums - len(all_albums))  # API max is 50
-
             request = self.photos_service.albums().list(
-                pageSize=page_size, pageToken=page_token
+                pageSize=50, pageToken=page_token
             )
 
             response = await self._make_request(request.execute)
@@ -262,9 +260,10 @@ class OptimizedPhotosClient:
         all_items = []
         page_token = None
 
-        # IMPORTANT: Photos API requires consistent pageSize across paginated requests
-        # Using min(100, max_items) for ALL requests in this pagination session
-        page_size = min(100, max_items)  # API max is 100
+        # Always the API maximum. A page can hold far fewer items than asked for,
+        # so a small page size costs many more requests. It must also be the same
+        # on every request of one pagination.
+        page_size = 100
 
         while len(all_items) < max_items:
             search_body = {"pageSize": page_size}

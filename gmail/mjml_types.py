@@ -650,6 +650,21 @@ class EmailSpec(BaseModel):
                 _flush_inline(inline_blocks)
                 inline_blocks = []
                 parts.append(block.to_mjml(theme))
+            elif isinstance(block, HeroBlock) and block.background_image_url:
+                _flush_inline(inline_blocks)
+                inline_blocks = []
+                # The color shows where a client blocks images.
+                bg = block.background_color or theme.card_bg_color
+                parts.append(
+                    f'<mj-section background-color="{html.escape(bg)}" '
+                    f'background-url="{_safe_url(block.background_image_url)}" '
+                    f'background-size="cover" background-repeat="no-repeat" '
+                    f'padding="24px">'
+                )
+                parts.append("<mj-column>")
+                parts.append(block.to_mjml(theme))
+                parts.append("</mj-column>")
+                parts.append("</mj-section>")
             elif block.background_color and not isinstance(block, ButtonBlock):
                 # Block has a custom section background — give it its own section
                 # (ButtonBlock.background_color is the button element color, not section)
