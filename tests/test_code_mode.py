@@ -1255,6 +1255,29 @@ class TestCardPathDoesNotFoldTheViewIntoItself:
         assert result.structured_content == self.TEXTLESS_CARD
 
 
+async def test_execute_refuses_a_tool_hidden_behind_a_meta_tool():
+    """Without the check, call_tool('tags') would run Code Mode's own tool."""
+    from fastmcp import Client, FastMCP
+
+    from tools.code_mode import setup_code_mode
+
+    mcp = FastMCP("test-server")
+
+    @mcp.tool
+    def tags() -> str:
+        return "backend"
+
+    setup_code_mode(mcp)
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "execute",
+            {"code": "return await call_tool('tags', {})"},
+            raise_on_error=False,
+        )
+    text = result.content[0].text
+    assert "can't reach the backend tool" in text
+
+
 class TestExecuteSuspendsForClientInput:
     """A nested tool's ask for client input becomes ``execute``'s own result.
 

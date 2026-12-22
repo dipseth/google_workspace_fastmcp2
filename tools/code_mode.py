@@ -1204,6 +1204,15 @@ def setup_code_mode(mcp: FastMCP) -> None:
                 tool = transform._find_tool(tool_name, backend_tools)
                 if tool is None:
                     raise NotFoundError(f"Unknown tool: {tool_name}")
+                # A backend tool sharing a meta-tool's name would silently run
+                # the meta-tool instead.
+                meta_name = await transform._shadowing_meta_tool(ctx, tool.name)
+                if meta_name is not None:
+                    raise ToolError(
+                        f"call_tool({tool_name!r}) can't reach the backend tool "
+                        f"{tool.name!r}: Code Mode's own {meta_name!r} tool uses "
+                        "that name."
+                    )
                 called_tools.append(tool_name)
 
                 try:
