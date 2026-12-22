@@ -20,6 +20,7 @@ import asyncio
 import time
 from datetime import datetime, timezone
 
+from fastmcp.exceptions import NotFoundError
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 from typing_extensions import Any, Dict, List, Optional
 
@@ -380,72 +381,99 @@ class QdrantUnifiedMiddleware(Middleware):
                 except Exception as e:
                     logger.debug(f"Tool graph recording failed: {e}")
 
-            # Enhanced user email extraction with priority order
-            user_email = None
-
-            # Try to get from auth context first (most reliable)
-            try:
-                from auth.context import get_user_email_context
-
-                user_email = await get_user_email_context()
-                if user_email:
-                    logger.debug(
-                        f"📧 User email from auth context: {redact_email(user_email)}"
-                    )
-            except Exception as e:
-                logger.debug(f"Could not get user email from auth context: {e}")
-
-            # Fallback to tool arguments if not found in auth context
-            if not user_email:
-                for param_name in [
-                    "user_email",
-                    "user_google_email",
-                    "email",
-                    "google_email",
-                ]:
-                    if param_name in tool_args:
-                        user_email = tool_args[param_name]
-                        logger.debug(
-                            f"📧 User email from tool args ({param_name}): {user_email}"
-                        )
-                        break
-
-            # Get session_id from context
-            session_id = await get_session_context()
-
-            # Read accumulated sampling costs for this tool execution
-            sampling_costs = {}
-            try:
-                from middleware.payment.cost_tracker import get_current_costs
-
-                sampling_costs = get_current_costs()
-            except Exception:
-                pass
-
-            # Store response in Qdrant asynchronously (non-blocking via storage manager)
-            # Track the task via client_manager so it can be cancelled on shutdown
-            # Sanitize before storage to prevent leaking auth/credential metadata
-            logger.info(f"📝 Storing response for tool: {tool_name}")
-            safe_response = _sanitize_for_storage(response)
-            safe_args = _sanitize_args_for_storage(tool_args)
-            store_task = asyncio.create_task(
-                self.storage_manager._store_response_with_params(
-                    tool_name=tool_name,
-                    tool_args=safe_args,
-                    response=safe_response,
-                    execution_time_ms=execution_time_ms,
-                    session_id=session_id,
-                    user_email=user_email,
-                    sampling_costs=sampling_costs,
-                )
-            )
-            self.client_manager._track_task(store_task)
-
-            return response
-
+        except NotFoundError:
+            raise
         except Exception as e:
             logger.error(f"Error in tool execution: {e}")
+            await self._record_call(
+                tool_name,
+                tool_args,
+                {"error": str(e)},
+                int((time.time() - start_time) * 1000),
+                is_error=True,
+            )
             raise
+
+        await self._record_call(
+            tool_name,
+            tool_args,
+            response,
+            execution_time_ms,
+            is_error=bool(getattr(response, "is_error", False)),
+        )
+        return response
+
+    async def _record_call(
+        self,
+        tool_name: str,
+        tool_args: dict,
+        response: Any,
+        execution_time_ms: int,
+        *,
+        is_error: bool,
+    ) -> None:
+        """Store one finished call in the background, under the user who made it."""
+        # Enhanced user email extraction with priority order
+        user_email = None
+
+        # Try to get from auth context first (most reliable)
+        try:
+            from auth.context import get_user_email_context
+
+            user_email = await get_user_email_context()
+            if user_email:
+                logger.debug(
+                    f"📧 User email from auth context: {redact_email(user_email)}"
+                )
+        except Exception as e:
+            logger.debug(f"Could not get user email from auth context: {e}")
+
+        # Fallback to tool arguments if not found in auth context
+        if not user_email:
+            for param_name in [
+                "user_email",
+                "user_google_email",
+                "email",
+                "google_email",
+            ]:
+                if param_name in tool_args:
+                    user_email = tool_args[param_name]
+                    logger.debug(
+                        f"📧 User email from tool args ({param_name}): {user_email}"
+                    )
+                    break
+
+        # Get session_id from context
+        session_id = await get_session_context()
+
+        # Read accumulated sampling costs for this tool execution
+        sampling_costs = {}
+        try:
+            from middleware.payment.cost_tracker import get_current_costs
+
+            sampling_costs = get_current_costs()
+        except Exception:
+            pass
+
+        # Store response in Qdrant asynchronously (non-blocking via storage manager)
+        # Track the task via client_manager so it can be cancelled on shutdown
+        # Sanitize before storage to prevent leaking auth/credential metadata
+        logger.info(f"📝 Storing response for tool: {tool_name}")
+        safe_response = _sanitize_for_storage(response)
+        safe_args = _sanitize_args_for_storage(tool_args)
+        store_task = asyncio.create_task(
+            self.storage_manager._store_response_with_params(
+                tool_name=tool_name,
+                tool_args=safe_args,
+                response=safe_response,
+                execution_time_ms=execution_time_ms,
+                session_id=session_id,
+                user_email=user_email,
+                sampling_costs=sampling_costs,
+                is_error=is_error,
+            )
+        )
+        self.client_manager._track_task(store_task)
 
     async def on_read_resource(self, context: MiddlewareContext, call_next):
         """

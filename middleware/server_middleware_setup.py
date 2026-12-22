@@ -516,6 +516,13 @@ def setup_all_middleware(
     else:
         logger.info("Redis caching disabled (REDIS_IO_URL_STRING not set)")
 
+    # ─── 15. Tool Outcome Middleware (innermost: must stay last) ───
+    # The history store, dashboards and caches above all need to see a failure
+    # as a failure, so it is marked before any of them handles the result.
+    from middleware.tool_outcome import ToolOutcomeMiddleware
+
+    mcp.add_middleware(ToolOutcomeMiddleware())
+
     return ctx
 
 

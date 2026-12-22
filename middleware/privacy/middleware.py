@@ -202,6 +202,7 @@ class PrivacyMiddleware(Middleware):
             content=masked_content,
             structured_content=encrypted_structured,
             meta=meta,
+            is_error=result.is_error,
         )
 
     async def _get_session_id(self, context) -> Optional[str]:

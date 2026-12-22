@@ -38,6 +38,7 @@ from middleware.qdrant_types import (
 
 from .client import QdrantClientManager
 from .search import QdrantSearchManager
+from .storage import read_stored_record
 from .tenant import (
     TenantRequiredError,
     merge_tenant_filter,
@@ -360,44 +361,9 @@ class QdrantResourceHandler:
             for point in points[:20]:  # Limit to 20 most recent
                 payload = point.payload or {}
 
-                # Decompress data if needed
-                data = payload.get("data", "{}")
-                if payload.get("compressed", False) and payload.get("compressed_data"):
-                    try:
-                        compressed_data = payload["compressed_data"]
-                        # Handle string data that was serialized for JSON storage
-                        if isinstance(compressed_data, str):
-                            # Check for base64: prefix from sanitize_for_json
-                            if compressed_data.startswith("base64:"):
-                                compressed_data = base64.b64decode(compressed_data[7:])
-                            else:
-                                # Try raw base64 decode first
-                                try:
-                                    compressed_data = base64.b64decode(compressed_data)
-                                except Exception:
-                                    # Fallback to encoding as UTF-8 bytes
-                                    compressed_data = compressed_data.encode("utf-8")
-                        decompressed = self.client_manager._decompress_data(
-                            compressed_data
-                        )
-                        if decompressed is not None:
-                            data = decompressed
-                    except Exception as e:
-                        logger.warning(
-                            f"Failed to decompress data for point {point.id}: {e}"
-                        )
-
-                # Parse response data - ensure data is not None
-                if data is None or data == "":
+                response_data = read_stored_record(payload)
+                if not isinstance(response_data, dict):
                     response_data = {"error": "No data available"}
-                else:
-                    try:
-                        response_data = json.loads(data)
-                    except (json.JSONDecodeError, TypeError):
-                        response_data = {
-                            "error": "Failed to parse stored data",
-                            "raw_data": str(data),
-                        }
 
                 responses.append(
                     QdrantStoredResponse(

@@ -131,6 +131,24 @@ async def test_analytics_covers_one_user_unless_told_otherwise(env):
     assert everyone["total_responses"] == 2
 
 
+async def test_analytics_counts_failed_calls(env):
+    failed = _point(ALICE, "")
+    failed.payload["response_data"]["response"] = {"success": False, "error": "no"}
+    env.manager.client.upsert(COLLECTION, [failed])
+    mine = await env.search.get_analytics(user_email=ALICE)
+    assert mine["groups"]["get_gmail_message_content"]["has_errors"] == 1
+    assert mine["summary"]["total_errors"] == 1
+    assert mine["summary"]["total_unique_tools"] == 1
+    assert mine["date_range"]["earliest"] <= mine["date_range"]["latest"]
+
+
+async def test_recent_responses_show_what_was_stored(env):
+    out = await env.resources._handle_collection_responses("u", COLLECTION, ALICE)
+    assert [r.response_data["response"] for r in out.responses] == [
+        {"body": "alice-mail"}
+    ]
+
+
 @pytest.mark.parametrize("missing", [None, "", "unknown"])
 async def test_a_read_without_a_user_is_refused(env, missing):
     for call in (

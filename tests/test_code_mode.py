@@ -1032,10 +1032,12 @@ class TestExecuteKeepsItsOwnResult:
 
     @pytest.mark.asyncio
     async def test_errors_are_not_swallowed_by_the_card(self):
-        text, _ = await self._run(
-            "r = await call_tool('fake_card', {})\nraise ValueError('boom')"
-        )
-        assert "boom" in text
+        from fastmcp.exceptions import ToolError
+
+        with pytest.raises(ToolError, match="boom"):
+            await self._run(
+                "r = await call_tool('fake_card', {})\nraise ValueError('boom')"
+            )
 
     @pytest.mark.asyncio
     async def test_block_result_is_drawn_below_the_card(self):

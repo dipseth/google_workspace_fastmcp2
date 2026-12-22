@@ -423,6 +423,8 @@ class TagBasedResourceMiddleware(Middleware):
 
         # Call the tool first
         result = await call_next(context)
+        if getattr(result, "is_error", False):
+            return result
 
         # Check if this is a list tool we should cache
         if tool_name and self._is_list_tool(tool_name):

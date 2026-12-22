@@ -32,6 +32,7 @@ from .query_parser import (
     parse_search_query,
     parse_unified_query,
 )
+from .storage import read_stored_record, record_failed
 from .tenant import (
     ALL_USERS,
     merge_tenant_filter,
@@ -765,6 +766,8 @@ class QdrantSearchManager:
                 },
             }
 
+            tool_names = set()
+
             # Process each point with enhanced data collection
             for point in all_points:
                 payload = point.payload or {}
@@ -848,29 +851,15 @@ class QdrantSearchManager:
                 if "session_id" in payload:
                     group_data["session_ids"].add(payload["session_id"])
 
-                # Analyze response data for size and errors
-                if "data" in payload:
-                    try:
-                        data_str = payload["data"]
-                        group_data["response_sizes"].append(len(data_str))
+                record = read_stored_record(payload)
+                if record is not None:
+                    group_data["response_sizes"].append(
+                        len(json.dumps(record, default=str))
+                    )
+                if record_failed(payload, record):
+                    group_data["has_errors"] += 1
 
-                        # Check for errors in the response
-                        if isinstance(data_str, str):
-                            try:
-                                parsed_data = json.loads(data_str)
-                                if isinstance(parsed_data, dict) and (
-                                    "error" in parsed_data or "status" in parsed_data
-                                ):
-                                    if (
-                                        parsed_data.get("error")
-                                        or parsed_data.get("status", "").lower()
-                                        == "error"
-                                    ):
-                                        group_data["has_errors"] += 1
-                            except json.JSONDecodeError:
-                                pass
-                    except (TypeError, AttributeError):
-                        pass
+                tool_names.add(payload.get("tool_name", "unknown"))
 
                 # Track compressed responses
                 if payload.get("compressed", False):
@@ -942,9 +931,22 @@ class QdrantSearchManager:
                         "last_30d": 0,
                     }
 
+            groups = analytics["groups"].values()
+            analytics["total_responses"] = sum(g["count"] for g in groups)
+            analytics["date_range"]["earliest"] = min(
+                (g["earliest_timestamp"] for g in groups if g["earliest_timestamp"]),
+                default=None,
+            )
+            analytics["date_range"]["latest"] = max(
+                (g["latest_timestamp"] for g in groups if g["latest_timestamp"]),
+                default=None,
+            )
+
             # Add summary statistics
             analytics["summary"] = {
                 "total_groups": len(analytics["groups"]),
+                "total_unique_tools": len(tool_names),
+                "total_errors": sum(g["has_errors"] for g in groups),
                 "total_unique_users": len(
                     set().union(*[g["users"] for g in analytics["groups"].values()])
                 ),

@@ -15,8 +15,10 @@ while maintaining async patterns, error handling, and execution tracking.
 
 import asyncio
 import base64
+import gzip
 import json
 import uuid
+import zlib
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Union
 
@@ -225,6 +227,38 @@ def _extract_response_content(response: Any) -> Any:
     except Exception as e:
         logger.warning(f"⚠️ Error extracting response content: {e}")
         return str(response)
+
+
+def read_stored_record(payload: Dict[str, Any]) -> Optional[Any]:
+    """The stored call (arguments, response, ...) from a point's payload.
+
+    Reads every format in the collection: ``compressed_data`` (base64 gzip),
+    ``response_data`` (current), and ``data`` (JSON text, older records).
+    Returns None when there is nothing readable.
+    """
+    try:
+        compressed = payload.get("compressed_data")
+        if payload.get("compressed") and compressed:
+            if isinstance(compressed, str):
+                compressed = base64.b64decode(compressed.removeprefix("base64:"))
+            return json.loads(gzip.decompress(compressed).decode("utf-8"))
+        if payload.get("response_data") is not None:
+            return payload["response_data"]
+        data = payload.get("data")
+        return json.loads(data) if isinstance(data, str) and data else data or None
+    except (ValueError, OSError, EOFError, zlib.error) as e:
+        logger.warning(f"Unreadable stored record: {e}")
+        return None
+
+
+def record_failed(payload: Dict[str, Any], record: Any) -> bool:
+    """Whether a stored call failed; inferred for records from before the flag."""
+    from middleware.tool_outcome import failure_message
+
+    if "is_error" in payload:
+        return bool(payload["is_error"])
+    response = record.get("response") if isinstance(record, dict) else None
+    return failure_message(response) is not None
 
 
 def validate_qdrant_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -515,6 +549,7 @@ class QdrantStorageManager:
         session_id: Optional[str] = None,
         user_email: Optional[str] = None,
         sampling_costs: Optional[Dict[str, Any]] = None,
+        is_error: bool = False,
     ):
         """
         Store tool response in Qdrant with embedding using individual parameters.
@@ -529,6 +564,7 @@ class QdrantStorageManager:
             session_id: Session ID
             user_email: User email
             sampling_costs: Cost tracking data from SamplingCostTracker
+            is_error: Whether the call failed
         """
         # Ensure client manager is initialized
         if not self.client_manager.is_initialized:
@@ -608,6 +644,7 @@ class QdrantStorageManager:
                 "payload_type": PayloadType.TOOL_RESPONSE.value,
                 "execution_time_ms": execution_time_ms,
                 "compressed": compressed,
+                "is_error": is_error,
                 # Cost tracking fields
                 "sampling_detected": cost_fields.get("sampling_detected", False),
                 "sampling_calls": cost_fields.get("sampling_calls", 0),

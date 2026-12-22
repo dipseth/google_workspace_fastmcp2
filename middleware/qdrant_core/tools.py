@@ -1165,6 +1165,7 @@ def setup_enhanced_qdrant_tools(
                         "count": group_data.get("count", 0),
                         "unique_users": group_data.get("unique_users", 0),
                         "unique_sessions": group_data.get("unique_sessions", 0),
+                        "error_count": group_data.get("has_errors", 0),
                         "error_rate": round(group_data.get("error_rate", 0), 3),
                         "compression_rate": round(
                             group_data.get("compression_rate", 0), 3

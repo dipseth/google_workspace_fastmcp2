@@ -27,6 +27,7 @@ from mcp.types import TextContent
 from pydantic import Field
 
 from config.enhanced_logging import setup_logger
+from middleware.tool_outcome import failure_message
 from tools.background_tasks import ensure_tasks_extension
 from tools.elicitation import TaskClientMiddleware, task_leg
 
@@ -36,6 +37,11 @@ logger = setup_logger()
 UserGoogleEmail = Annotated[
     str | None, "User's Google email (auto-injected by middleware)"
 ]
+
+
+class SandboxFailure(str):
+    """The text of a block that did not finish, so ``execute`` can tell it from
+    a string the block returned."""
 
 
 def _format_sandbox_error(exc: Exception) -> str:
@@ -74,7 +80,7 @@ def _format_sandbox_error(exc: Exception) -> str:
         )
 
     hint_block = ("\n\nHints:\n" + "\n".join(hints)) if hints else ""
-    return f"SandboxError: {msg}{hint_block}"
+    return SandboxFailure(f"SandboxError: {msg}{hint_block}")
 
 
 class EnhancedSandboxProvider(MontySandboxProvider):
@@ -320,7 +326,7 @@ EXECUTE_DESCRIPTION = (
     "Use when: you know which tools to call. To find tool names first use `search` or `tags`; for exact parameters use `get_schema`; to look up past results instead, use `semantic_search`.\n"
     "Behavior: each call_tool runs the real tool immediately — sends, edits, and deletes take effect; there is no dry-run.\n"
     "Use `return` to produce output; prefer returning the final answer from a single block.\n"
-    "Only `call_tool(tool_name: str, params: dict) -> Any` is available in scope. Unknown tool names raise NotFoundError; disallowed syntax raises SandboxError.\n"
+    "Only `call_tool(tool_name: str, params: dict) -> Any` is available in scope. A call that fails raises, which ends the block; use `try: ... except Exception as e:` to carry on without it. Unknown tool names raise NotFoundError; disallowed syntax raises SandboxError.\n"
     "\n"
     "**SANDBOX RESTRICTIONS — these produce SandboxError, avoid them:**\n"
     "- `sorted_(items, key=lambda x: x['k'])` → lambda args fail; use builtins like `key=len` or sort manually\n"
@@ -443,6 +449,16 @@ class _ClientInputRequired(Exception):
     Only a signal to abort the block: the sandbox turns every exception into an
     error string, so the ask itself travels out of band (see ``execute``).
     """
+
+
+def _failure_detail(result: ToolResult) -> str:
+    """Why a tool failed: its own message, then the rest of what it returned."""
+    text = "\n".join(c.text for c in result.content or [] if getattr(c, "text", None))
+    detail = text or json.dumps(result.structured_content, default=str)
+    message = failure_message(result.structured_content) or failure_message(text)
+    if message and message not in (text, text.strip()):
+        detail = f"{message}\n{detail}"
+    return detail if len(detail) <= 4000 else detail[:4000] + "… (truncated)"
 
 
 def _unwrap_for_sandbox(result: ToolResult, unwrap: Any, tool_name: str) -> Any:
@@ -926,11 +942,15 @@ class ToolActivity:
             ]
             if date_range:
                 lines.append(
-                    f"  Date range: {date_range.get('earliest', '?')} → {date_range.get('latest', '?')}"
+                    f"  Date range: {date_range.get('earliest') or '?'} → {date_range.get('latest') or '?'}"
                 )
             if summary:
-                lines.append(f"  Unique tools: {summary.get('unique_tools', '?')}")
-                lines.append(f"  Unique users: {summary.get('unique_users', '?')}")
+                lines.append(
+                    f"  Unique tools: {summary.get('total_unique_tools', '?')}"
+                )
+                lines.append(
+                    f"  Unique users: {summary.get('total_unique_users', '?')}"
+                )
 
             lines.append(f"\nTop {limit} by {group_by}:")
             lines.append(
@@ -944,7 +964,7 @@ class ToolActivity:
                     break
                 count += 1
                 cnt = data.get("count", data.get("total", 0))
-                errors = data.get("error_count", data.get("errors", 0))
+                errors = data.get("error_count", 0)
                 last = data.get("last_used", data.get("latest_timestamp", "?"))
                 # Truncate last-used to date+time
                 if isinstance(last, str) and len(last) > 19:
@@ -1196,6 +1216,10 @@ def setup_code_mode(mcp: FastMCP) -> None:
                 if isinstance(result, _InputRequiredToolResult):
                     pending_input = result.input_required
                     raise _ClientInputRequired(tool_name)
+                if getattr(result, "is_error", False):
+                    raise ToolError(
+                        f"call_tool({tool_name!r}) failed: {_failure_detail(result)}"
+                    )
                 _capture_prefab(result, tool_name)
                 return _unwrap_for_sandbox(result, _unwrap_tool_result, tool_name)
 
@@ -1286,6 +1310,9 @@ def setup_code_mode(mcp: FastMCP) -> None:
                     "suspending execute for the round trip"
                 )
                 return pending_input
+
+            if isinstance(raw, SandboxFailure):
+                return _ToolResult(content=str(raw), is_error=True)
 
             # A client that cannot render MCP UI gains nothing from a view
             # spec and pays for it: the view rides in structuredContent, which
