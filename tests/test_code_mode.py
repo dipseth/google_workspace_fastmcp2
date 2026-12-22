@@ -1032,10 +1032,12 @@ class TestExecuteKeepsItsOwnResult:
 
     @pytest.mark.asyncio
     async def test_errors_are_not_swallowed_by_the_card(self):
-        text, _ = await self._run(
-            "r = await call_tool('fake_card', {})\nraise ValueError('boom')"
-        )
-        assert "boom" in text
+        from fastmcp.exceptions import ToolError
+
+        with pytest.raises(ToolError, match="boom"):
+            await self._run(
+                "r = await call_tool('fake_card', {})\nraise ValueError('boom')"
+            )
 
     @pytest.mark.asyncio
     async def test_block_result_is_drawn_below_the_card(self):
@@ -1253,6 +1255,29 @@ class TestCardPathDoesNotFoldTheViewIntoItself:
 
         # The card goes out untouched — no block-output node appended.
         assert result.structured_content == self.TEXTLESS_CARD
+
+
+async def test_execute_refuses_a_tool_hidden_behind_a_meta_tool():
+    """Without the check, call_tool('tags') would run Code Mode's own tool."""
+    from fastmcp import Client, FastMCP
+
+    from tools.code_mode import setup_code_mode
+
+    mcp = FastMCP("test-server")
+
+    @mcp.tool
+    def tags() -> str:
+        return "backend"
+
+    setup_code_mode(mcp)
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "execute",
+            {"code": "return await call_tool('tags', {})"},
+            raise_on_error=False,
+        )
+    text = result.content[0].text
+    assert "can't reach the backend tool" in text
 
 
 class TestExecuteSuspendsForClientInput:

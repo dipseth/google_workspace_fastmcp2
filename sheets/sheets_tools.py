@@ -6,6 +6,7 @@ This module provides MCP tools for interacting with Google Sheets API using the 
 
 import asyncio
 import json
+import re
 
 from fastmcp import FastMCP
 from googleapiclient.errors import HttpError
@@ -77,6 +78,21 @@ def _parse_json_list(value: Any, field_name: str) -> Optional[List[Any]]:
     raise ValueError(
         f"Invalid type for {field_name}: expected string (JSON) or list, got {type(value).__name__}"
     )
+
+
+def _parse_color(value: Any, field_name: str) -> Optional[dict]:
+    """A Sheets color from ``#RRGGBB``, ``#RGB``, a dict, or a JSON string."""
+    if isinstance(value, str):
+        match = re.fullmatch(r"#?([0-9a-fA-F]{6}|[0-9a-fA-F]{3})", value.strip())
+        if match:
+            digits = match.group(1)
+            if len(digits) == 3:
+                digits = "".join(d * 2 for d in digits)
+            return {
+                name: int(digits[i : i + 2], 16) / 255
+                for name, i in (("red", 0), ("green", 2), ("blue", 4))
+            }
+    return _parse_json_dict(value, field_name)
 
 
 def _parse_json_dict(value: Any, field_name: str) -> Optional[dict]:
@@ -1029,7 +1045,7 @@ def setup_sheets_tools(mcp: FastMCP) -> None:
 
     @mcp.tool(
         name="format_sheet_range",
-        description="Apply comprehensive formatting to a range in Google Sheets with multiple formatting options in a single request - unified formatting tool that replaces format_sheet_cells, update_sheet_borders, add_conditional_formatting, and merge_cells",
+        description='Apply comprehensive formatting to a range in Google Sheets with multiple formatting options in a single request - unified formatting tool that replaces format_sheet_cells, update_sheet_borders, add_conditional_formatting, and merge_cells. Colors are \'#RRGGBB\' or {"red": 0-1, "green": 0-1, "blue": 0-1}.',
         tags={"sheets", "format", "comprehensive", "unified", "batch", "google"},
         annotations={
             "title": "Unified Sheet Range Formatter",
@@ -1175,17 +1191,15 @@ def setup_sheets_tools(mcp: FastMCP) -> None:
                     else None
                 )
                 parsed_text_color = (
-                    _parse_json_dict(text_color, "text_color") if text_color else None
+                    _parse_color(text_color, "text_color") if text_color else None
                 )
                 parsed_background_color = (
-                    _parse_json_dict(background_color, "background_color")
+                    _parse_color(background_color, "background_color")
                     if background_color
                     else None
                 )
                 parsed_border_color = (
-                    _parse_json_dict(border_color, "border_color")
-                    if border_color
-                    else None
+                    _parse_color(border_color, "border_color") if border_color else None
                 )
                 parsed_border_positions = (
                     _parse_json_dict(border_positions, "border_positions")
@@ -1193,7 +1207,7 @@ def setup_sheets_tools(mcp: FastMCP) -> None:
                     else None
                 )
                 parsed_condition_bg_color = (
-                    _parse_json_dict(
+                    _parse_color(
                         condition_format_background_color,
                         "condition_format_background_color",
                     )
@@ -1201,7 +1215,7 @@ def setup_sheets_tools(mcp: FastMCP) -> None:
                     else None
                 )
                 parsed_condition_text_color = (
-                    _parse_json_dict(
+                    _parse_color(
                         condition_format_text_color, "condition_format_text_color"
                     )
                     if condition_format_text_color

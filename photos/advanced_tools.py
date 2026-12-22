@@ -278,8 +278,8 @@ def setup_advanced_photos_tools(mcp: FastMCP) -> None:
     @mcp.tool(
         name="photos_smart_search",
         description=(
-            "Search the user's entire Google Photos library by content category (PEOPLE, ANIMALS, FOOD, ...) and/or date range, with photo/video type toggles.\n"
-            "Use when: filtering the whole library. To search within one album, use search_photos with album_id; to list an album's full contents, use list_album_photos.\n"
+            "Search the photos this app added to Google Photos, by content category (PEOPLE, ANIMALS, FOOD, ...) and/or date range, with photo/video type toggles. Google does not let apps search the rest of the user's library.\n"
+            "Use when: filtering across albums. To search within one album, use search_photos with album_id; to list an album's full contents, use list_album_photos.\n"
             "Behavior: read-only; API responses are cached per user, so repeated identical searches may return cached results.\n"
             "Returns: matched media items with metadata plus timing/cache stats. Errors: invalid date format (dates must be YYYY-MM-DD) or missing Photos auth (run start_google_auth)."
         ),

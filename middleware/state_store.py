@@ -17,6 +17,8 @@ retention ceiling and no write can exceed it.
 
 from __future__ import annotations
 
+import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +30,27 @@ STATE_PREFIX = "gw-mcp-state"
 MIN_TTL_SECONDS = 60
 MAX_TTL_SECONDS = 30 * 24 * 3600
 MISSING_TTL_SECONDS = MAX_TTL_SECONDS
+_COLLECTION = "fastmcp_state"  # FastMCP's name for its session state
+
+
+def _adopt_misplaced_state(directory: Path) -> None:
+    """Move state that releases up to 3.7.0 wrote to the working directory.
+
+    Only the entries move. The store's info file holds an absolute path, so the
+    store has to write a new one.
+    """
+    old, old_info = Path(_COLLECTION), Path(f"{_COLLECTION}-info.json")
+    new = directory / _COLLECTION
+    try:
+        if not old.is_dir() or not old_info.is_file() or new.exists():
+            return
+        if json.loads(old_info.read_text()).get("collection") != _COLLECTION:
+            return
+        shutil.move(str(old), str(new))
+        old_info.unlink()
+        logger.info(f"Moved session state from the working directory to {directory}")
+    except (OSError, ValueError, AttributeError) as exc:
+        logger.warning(f"Could not move old session state to {directory}: {exc}")
 
 
 def _wrap(store: Any) -> Any:
@@ -73,11 +96,13 @@ def build_state_store(settings: Any) -> tuple[Any, str]:
         try:
             from key_value.aio.stores.filetree import FileTreeStore
 
-            directory = (
-                Path(getattr(settings, "fastmcp_state_dir", "") or "")
-                or Path(settings.credentials_dir) / "fastmcp-state"
+            configured = getattr(settings, "fastmcp_state_dir", "")
+            directory = Path(
+                configured or Path(settings.credentials_dir) / "fastmcp-state"
             )
             directory.mkdir(parents=True, exist_ok=True)
+            if not configured:
+                _adopt_misplaced_state(directory)
             return _wrap(FileTreeStore(data_directory=directory)), "disk"
         except Exception as exc:
             logger.warning(f"Disk state store unavailable ({exc}); using memory")

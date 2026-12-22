@@ -211,8 +211,8 @@ class DynamicInstructionsBuilder:
                 logger.debug("📊 Search manager not available")
                 return None
 
-            # Get analytics grouped by tool_name
-            analytics = await search_manager.get_analytics(group_by="tool_name")
+            # Totals across users; only counts reach the instructions
+            analytics = await search_manager.server_totals(group_by="tool_name")
 
             if analytics and not analytics.get("error"):
                 logger.info(
@@ -243,7 +243,7 @@ class DynamicInstructionsBuilder:
                 return None
 
             # Get analytics grouped by service field
-            analytics = await search_manager.get_analytics(group_by="service")
+            analytics = await search_manager.server_totals(group_by="service")
 
             if analytics and not analytics.get("error"):
                 return analytics

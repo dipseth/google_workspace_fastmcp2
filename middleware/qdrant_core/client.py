@@ -550,10 +550,6 @@ class QdrantClientManager:
         """Compress data using gzip."""
         return gzip.compress(data.encode("utf-8"))
 
-    def _decompress_data(self, data: bytes) -> str:
-        """Decompress gzip-compressed data."""
-        return gzip.decompress(data).decode("utf-8")
-
     def parse_tool_response_payload(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """
         Parse and clean FastMCP tool response payloads by automatically extracting

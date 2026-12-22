@@ -2847,65 +2847,55 @@ class AuthMiddleware(Middleware):
         """Check if service injection is enabled."""
         return self._service_injection_enabled
 
-    def migrate_credentials(self, target_mode: CredentialStorageMode) -> Dict[str, str]:
-        """
-        Migrate existing credentials to a different storage mode.
-
-        Args:
-            target_mode: Target storage mode to migrate to
+    def get_user_credential_status(self, user_email: str) -> Optional[Dict[str, Any]]:
+        """How one user's Workspace credentials are stored, without decrypting them.
 
         Returns:
-            Dictionary with migration results per user
+            The fields of ``CredentialInfo`` in snake_case, or None when nothing
+            is stored for the user.
         """
-        results = {}
+        from datetime import datetime, timezone
 
-        # Get current credentials
-        current_summary = self.get_credential_summary()
+        from .google_auth import DEFAULT_TOKEN_GROUP, _normalize_email
 
-        # Find all users with credentials
-        all_users = set()
+        normalized_email = _normalize_email(user_email)
+        safe_email = normalized_email.replace("@", "_at_").replace(".", "_")
+        creds_dir = Path(settings.credentials_dir)
 
-        # Add users from memory
-        all_users.update(current_summary.get("memory_credentials", []))
+        # The file the current mode reads comes first; the others are leftovers
+        # from an earlier mode.
+        names = {
+            CredentialStorageMode.FILE_PLAINTEXT: f"{safe_email}_credentials.json",
+            CredentialStorageMode.FILE_ENCRYPTED: f"{safe_email}_credentials.enc",
+            CredentialStorageMode.MEMORY_WITH_BACKUP: f"{safe_email}_backup.enc",
+        }
+        current = names.pop(self._storage_mode, None)
+        candidates = ([current] if current else []) + list(names.values())
+        path = next(
+            (creds_dir / name for name in candidates if (creds_dir / name).exists()),
+            None,
+        )
+        in_memory = (
+            self._memory_key(normalized_email, DEFAULT_TOKEN_GROUP)
+            in self._memory_credentials
+        )
+        if path is None and not in_memory:
+            return None
 
-        # Add users from files
-        for file_info in current_summary.get("file_credentials", []):
-            all_users.add(file_info["email"])
-
-        logger.debug(f"🔄 Migrating {len(all_users)} users to {target_mode.value}")
-
-        # Migrate each user
-        for user_email in all_users:
-            try:
-                # Load credentials using current mode
-                credentials = self.load_credentials(user_email)
-
-                if credentials:
-                    # Temporarily switch to target mode
-                    old_mode = self._storage_mode
-                    self._storage_mode = target_mode
-
-                    # Save using new mode
-                    self.save_credentials(user_email, credentials)
-
-                    # Restore original mode for next user
-                    self._storage_mode = old_mode
-
-                    results[user_email] = f"✅ Migrated to {target_mode.value}"
-                else:
-                    results[user_email] = "⚠️ No credentials found"
-
-            except Exception as e:
-                results[user_email] = f"❌ Migration failed: {str(e)}"
-                logger.error(
-                    f"Failed to migrate credentials for {redact_email(user_email)}: {e}"
-                )
-
-        # Update to target mode
-        self._storage_mode = target_mode
-        logger.debug(f"✅ Migration completed. New storage mode: {target_mode.value}")
-
-        return results
+        stat = path.stat() if path else None
+        return {
+            "storage_mode": self._storage_mode.value,
+            "file_path": str(path) if path else None,
+            "file_exists": path is not None,
+            "in_memory": in_memory,
+            "is_encrypted": path is not None and path.suffix == ".enc",
+            "last_modified": (
+                datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
+                if stat
+                else None
+            ),
+            "file_size": stat.st_size if stat else None,
+        }
 
     async def _extract_user_from_google_provider(self) -> Optional[str]:
         """

@@ -23,7 +23,6 @@ from mcp.types import TextContent as MCPTextContent
 from middleware.sampling_middleware import (
     DSLToolConfig,
     EnhancedSamplingMiddleware,
-    QdrantHistoryEnhancer,
     ResourceContextManager,
     SamplingContext,
     SamplingMessage,
@@ -220,70 +219,6 @@ class TestResourceContextManager:
         rcm = ResourceContextManager(fastmcp_context=mock_ctx)
         result = await rcm.get_resource_safely("user://current/profile")
         assert result is None
-
-
-# ===========================================================================
-# Qdrant null safety — history enhancer gracefully handles edge cases
-# ===========================================================================
-
-
-class TestQdrantHistoryEnhancer:
-    @pytest.mark.asyncio
-    async def test_returns_empty_when_no_qdrant(self):
-        """None middleware should not crash — returns empty list."""
-        enhancer = QdrantHistoryEnhancer(qdrant_middleware=None)
-        result = await enhancer.get_relevant_history("user@test.com", "query")
-        assert result == []
-
-    @pytest.mark.asyncio
-    async def test_returns_empty_when_not_initialized(self):
-        """Qdrant present but not ready — should not crash."""
-        mock_qm = MagicMock()
-        mock_qm.is_initialized = False
-        enhancer = QdrantHistoryEnhancer(qdrant_middleware=mock_qm)
-        result = await enhancer.get_relevant_history("user@test.com", "query")
-        assert result == []
-
-    @pytest.mark.asyncio
-    async def test_formats_search_results_correctly(self):
-        """When Qdrant returns results, they should be formatted with expected keys."""
-        mock_qm = MagicMock()
-        mock_qm.is_initialized = True
-        mock_qm.search = AsyncMock(
-            return_value=[
-                {
-                    "tool_name": "search_drive",
-                    "timestamp": "2026-01-01",
-                    "score": 0.85,
-                    "response_data": {"message": "Found 3 files"},
-                },
-            ]
-        )
-        enhancer = QdrantHistoryEnhancer(qdrant_middleware=mock_qm)
-        result = await enhancer.get_relevant_history("user@test.com", "find files")
-        assert len(result) == 1
-        assert result[0]["tool_name"] == "search_drive"
-        assert result[0]["score"] == 0.85
-        assert "success_indicators" in result[0]
-
-    def test_success_indicator_extraction(self):
-        """Non-dict response_data should not crash indicator extraction."""
-        enhancer = QdrantHistoryEnhancer(qdrant_middleware=None)
-        # Non-dict response — should return empty, not crash
-        assert (
-            enhancer._extract_success_indicators(
-                {"response_data": "string", "score": 0.5}
-            )
-            == []
-        )
-        # Dict with "success" — should detect it
-        assert "successful_execution" in enhancer._extract_success_indicators(
-            {"response_data": {"msg": "operation success"}, "score": 0.5}
-        )
-        # High score — should detect high_relevance
-        assert "high_relevance" in enhancer._extract_success_indicators(
-            {"response_data": {"data": "clean"}, "score": 0.9}
-        )
 
 
 # ===========================================================================

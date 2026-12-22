@@ -3,22 +3,20 @@
 Enhanced Sampling Middleware for FastMCP2 Google Workspace Platform
 
 This middleware provides resource-aware, context-intelligent LLM sampling capabilities
-by integrating with the FastMCP2 platform's extensive resource ecosystem, Qdrant knowledge base,
+by integrating with the FastMCP2 platform's extensive resource ecosystem
 and template system to make the client LLM smart about available resources and capabilities.
 
 Key Features:
 - Automatic sampling context injection into tool calls
 - Resource-aware prompting with real user data injection
-- Qdrant-enhanced historical context and pattern recognition
 - Template Parameter Middleware integration for dynamic prompts
 - Macro-aware sampling with existing Jinja2 email/document templates
-- Multi-level enhancement system (basic, contextual, historical)
+- Multi-level enhancement system (basic, contextual)
 - Comprehensive error handling and logging
 - Template support for common sampling patterns
 
 Enhanced Features:
 - Context-enriched sampling with user profile and workspace data
-- Historical pattern recognition via Qdrant search
 - Macro-aware assistance with beautiful email templates
 - Dynamic resource discovery and suggestion
 - Template rendering examples with and without execution
@@ -29,7 +27,6 @@ Usage:
     # After server creation and other middleware setup:
     sampling_middleware = setup_enhanced_sampling_middleware(
         mcp,
-        qdrant_middleware=qdrant_middleware,
         template_middleware=template_middleware
     )
 """
@@ -38,13 +35,11 @@ import asyncio
 import json
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Annotated, Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware, MiddlewareContext
-from fastmcp.tools import Tool
-from fastmcp.tools.tool_transform import forward
 from mcp.types import SamplingMessage as MCPSamplingMessage
 from mcp.types import TextContent as MCPTextContent
 from pydantic import BaseModel, Field, ValidationError
@@ -177,7 +172,6 @@ class EnhancementLevel(Enum):
 
     BASIC = "basic"  # User profile + available tools
     CONTEXTUAL = "contextual"  # + recent activity + relevant resources
-    HISTORICAL = "historical"  # + Qdrant patterns + personalized recommendations
 
 
 @dataclass
@@ -305,88 +299,12 @@ class ResourceContextManager:
         return resources
 
 
-class QdrantHistoryEnhancer:
-    """Enhances sampling with historical context from Qdrant."""
-
-    def __init__(self, qdrant_middleware, enable_debug=False):
-        self.qdrant_middleware = qdrant_middleware
-        self.enable_debug = enable_debug
-
-    async def get_relevant_history(
-        self, user_email: str, query: str, limit: int = 3
-    ) -> List[Dict[str, Any]]:
-        """Search Qdrant for relevant historical responses."""
-
-        if not self.qdrant_middleware or not self.qdrant_middleware.is_initialized:
-            if self.enable_debug:
-                logger.debug(
-                    "⚠️ Qdrant middleware not available for history enhancement"
-                )
-            return []
-
-        try:
-            # Build search query with user filter
-            search_query = f"user_email:{user_email} {query}"
-
-            if self.enable_debug:
-                logger.debug(f"🔍 Searching Qdrant for: {search_query}")
-
-            # Use the existing search method from QdrantUnifiedMiddleware
-            results = await self.qdrant_middleware.search(
-                query=search_query,
-                limit=limit,
-                score_threshold=0.3,  # Slightly lower threshold for broader context
-            )
-
-            if self.enable_debug:
-                logger.debug(f"📊 Found {len(results)} historical patterns")
-
-            # Format results for sampling context
-            formatted_results = []
-            for result in results:
-                formatted_results.append(
-                    {
-                        "tool_name": result.get("tool_name", "unknown"),
-                        "timestamp": result.get("timestamp", "unknown"),
-                        "score": result.get("score", 0.0),
-                        "response_summary": str(result.get("response_data", ""))[:200]
-                        + "...",
-                        "success_indicators": self._extract_success_indicators(result),
-                    }
-                )
-
-            return formatted_results
-
-        except Exception as e:
-            if self.enable_debug:
-                logger.warning(f"⚠️ Failed to get historical context: {e}")
-            return []
-
-    def _extract_success_indicators(self, result: Dict[str, Any]) -> List[str]:
-        """Extract indicators of successful patterns from historical data."""
-        indicators = []
-
-        # Look for positive indicators in the response
-        response_data = result.get("response_data", {})
-        if isinstance(response_data, dict):
-            # Check for successful outcomes
-            if "success" in str(response_data).lower():
-                indicators.append("successful_execution")
-            if "error" not in str(response_data).lower():
-                indicators.append("error_free")
-            if result.get("score", 0) > 0.8:
-                indicators.append("high_relevance")
-
-        return indicators
-
-
 class EnhancedSamplingContext:
     """
-    Enhanced sampling context with resource awareness and historical intelligence.
+    Enhanced sampling context with resource awareness.
 
     This context provides LLM sampling capabilities enhanced with:
     - Real user data from FastMCP resources
-    - Historical context from Qdrant
     - Macro-aware template suggestions
     - Multi-level enhancement capabilities
     """
@@ -397,7 +315,6 @@ class EnhancedSamplingContext:
         tool_name: str,
         enable_debug: bool = False,
         resource_manager: Optional[ResourceContextManager] = None,
-        history_enhancer: Optional[QdrantHistoryEnhancer] = None,
         template_middleware=None,
     ):
         """
@@ -408,14 +325,12 @@ class EnhancedSamplingContext:
             tool_name: Name of the tool using this context
             enable_debug: Enable debug logging
             resource_manager: Resource context manager for user data
-            history_enhancer: Qdrant history enhancer for historical patterns
             template_middleware: Template middleware for macro support
         """
         self.fastmcp_context = fastmcp_context
         self.tool_name = tool_name
         self.enable_debug = enable_debug
         self.resource_manager = resource_manager
-        self.history_enhancer = history_enhancer
         self.template_middleware = template_middleware
 
         # Available macro categories
@@ -434,19 +349,17 @@ class EnhancedSamplingContext:
         messages: Union[str, List[Union[str, SamplingMessage]]],
         enhancement_level: EnhancementLevel = EnhancementLevel.BASIC,
         relevant_resources: Optional[List[str]] = None,
-        include_historical: bool = True,
         macro_category: Optional[str] = None,
         template: Optional[SamplingTemplate] = None,
         **kwargs,
     ) -> Union[TextContent, ImageContent]:
         """
-        Enhanced sampling with resource awareness and historical context.
+        Enhanced sampling with resource awareness.
 
         Args:
             messages: Original sampling messages
             enhancement_level: Level of context enhancement to apply
             relevant_resources: Specific resources to include
-            include_historical: Whether to include historical context from Qdrant
             macro_category: Macro category to suggest ('email', 'document', 'display')
             template: Sampling template to use
             **kwargs: Additional sampling parameters
@@ -465,7 +378,6 @@ class EnhancedSamplingContext:
                 messages,
                 enhancement_level,
                 relevant_resources,
-                include_historical,
                 macro_category,
             )
 
@@ -482,7 +394,6 @@ class EnhancedSamplingContext:
         original_message: Union[str, List[Union[str, SamplingMessage]]],
         enhancement_level: EnhancementLevel,
         relevant_resources: Optional[List[str]],
-        include_historical: bool,
         macro_category: Optional[str],
     ) -> str:
         """Build enhanced message with context information."""
@@ -514,7 +425,6 @@ Consider suggesting specific macro usage with user's actual data.
         if enhancement_level in [
             EnhancementLevel.BASIC,
             EnhancementLevel.CONTEXTUAL,
-            EnhancementLevel.HISTORICAL,
         ]:
             resource_context = await self._gather_resource_context(
                 relevant_resources or []
@@ -522,19 +432,6 @@ Consider suggesting specific macro usage with user's actual data.
             if resource_context:
                 context_parts.append("**Available User Context:**")
                 context_parts.append(self._format_resource_context(resource_context))
-
-        # Add historical context for HISTORICAL level
-        if (
-            enhancement_level == EnhancementLevel.HISTORICAL
-            and include_historical
-            and self.history_enhancer
-        ):
-            historical_context = await self._gather_historical_context(message_text)
-            if historical_context:
-                context_parts.append("**Historical Patterns:**")
-                context_parts.append(
-                    self._format_historical_context(historical_context)
-                )
 
         # Combine everything
         enhanced_parts = []
@@ -584,32 +481,6 @@ Include working examples with real user data when appropriate.
                 logger.warning(f"⚠️ Failed to gather resource context: {e}")
             return {}
 
-    async def _gather_historical_context(self, query: str) -> List[Dict[str, Any]]:
-        """Gather historical context from Qdrant."""
-        if not self.history_enhancer:
-            return []
-
-        try:
-            # Extract user email from resource context if available
-            user_email = "unknown"
-            if self.resource_manager:
-                user_context = await self.resource_manager.get_user_context_summary()
-                user_email_data = user_context.get("user_email", {})
-                if isinstance(user_email_data, dict):
-                    user_email = user_email_data.get("email", "unknown")
-                elif isinstance(user_email_data, str):
-                    user_email = user_email_data
-
-            # Get relevant historical patterns
-            return await self.history_enhancer.get_relevant_history(
-                user_email, query, limit=3
-            )
-
-        except Exception as e:
-            if self.enable_debug:
-                logger.warning(f"⚠️ Failed to gather historical context: {e}")
-            return []
-
     def _format_resource_context(self, resource_context: Dict[str, Any]) -> str:
         """Format resource context for sampling prompt."""
         formatted_parts = []
@@ -658,28 +529,6 @@ Include working examples with real user data when appropriate.
             if formatted_parts
             else "No specific context available"
         )
-
-    def _format_historical_context(self, historical_data: List[Dict[str, Any]]) -> str:
-        """Format historical context for sampling prompt."""
-        if not historical_data:
-            return "No relevant historical patterns found"
-
-        formatted_parts = []
-        for i, pattern in enumerate(historical_data, 1):
-            tool_name = pattern.get("tool_name", "unknown")
-            score = pattern.get("score", 0.0)
-            summary = pattern.get("response_summary", "")
-            success_indicators = pattern.get("success_indicators", [])
-
-            formatted_parts.append(f"{i}. Tool '{tool_name}' (relevance: {score:.2f})")
-            if summary:
-                formatted_parts.append(f"   Summary: {summary}")
-            if success_indicators:
-                formatted_parts.append(
-                    f"   Success factors: {', '.join(success_indicators)}"
-                )
-
-        return "\n".join(formatted_parts)
 
     async def _perform_sampling(
         self,
@@ -1144,7 +993,6 @@ class EnhancedSamplingMiddleware(Middleware):
         enable_debug: bool = False,
         target_tags: Optional[List[str]] = None,
         blocked_tools: Optional[List[str]] = None,
-        qdrant_middleware=None,
         template_middleware=None,
         default_enhancement_level: EnhancementLevel = EnhancementLevel.CONTEXTUAL,
         dsl_tool_configs: Optional[Dict[str, "DSLToolConfig"]] = None,
@@ -1156,7 +1004,6 @@ class EnhancedSamplingMiddleware(Middleware):
             enable_debug: Enable detailed debug logging
             target_tags: Tags that trigger elicitation transformation (default: ["gmail", "compose", "elicitation"])
             blocked_tools: List of tool names that cannot use sampling
-            qdrant_middleware: QdrantUnifiedMiddleware instance for historical context
             template_middleware: Template middleware for macro support
             default_enhancement_level: Default enhancement level for sampling
             dsl_tool_configs: Mapping of tool_name → DSLToolConfig for DSL-aware tools
@@ -1164,7 +1011,6 @@ class EnhancedSamplingMiddleware(Middleware):
         self.enable_debug = enable_debug
         self.target_tags = set(target_tags or ["gmail", "compose", "elicitation"])
         self.blocked_tools = blocked_tools or []
-        self.qdrant_middleware = qdrant_middleware
         self.template_middleware = template_middleware
         self.default_enhancement_level = default_enhancement_level
         self.transformed_tools = set()  # Track which tools we've transformed
@@ -1175,9 +1021,6 @@ class EnhancedSamplingMiddleware(Middleware):
         logger.info(f"   Debug logging: {'enabled' if enable_debug else 'disabled'}")
         logger.info(f"   Target tags: {list(self.target_tags)}")
         logger.info(f"   Blocked tools: {blocked_tools or 'none'}")
-        logger.info(
-            f"   Qdrant integration: {'enabled' if qdrant_middleware else 'disabled'}"
-        )
         logger.info(
             f"   Template integration: {'enabled' if template_middleware else 'disabled'}"
         )
@@ -1885,23 +1728,12 @@ class EnhancedSamplingMiddleware(Middleware):
                 fastmcp_context=context.fastmcp_context, enable_debug=self.enable_debug
             )
 
-            # Create history enhancer if Qdrant is available
-            history_enhancer = (
-                QdrantHistoryEnhancer(
-                    qdrant_middleware=self.qdrant_middleware,
-                    enable_debug=self.enable_debug,
-                )
-                if self.qdrant_middleware
-                else None
-            )
-
             # Create enhanced sampling context
             enhanced_context = EnhancedSamplingContext(
                 fastmcp_context=context.fastmcp_context,
                 tool_name=tool_name,
                 enable_debug=self.enable_debug,
                 resource_manager=resource_manager,
-                history_enhancer=history_enhancer,
                 template_middleware=self.template_middleware,
             )
 
@@ -1924,23 +1756,12 @@ class EnhancedSamplingMiddleware(Middleware):
                 fastmcp_context=fastmcp_context, enable_debug=self.enable_debug
             )
 
-            # Create history enhancer if Qdrant is available
-            history_enhancer = (
-                QdrantHistoryEnhancer(
-                    qdrant_middleware=self.qdrant_middleware,
-                    enable_debug=self.enable_debug,
-                )
-                if self.qdrant_middleware
-                else None
-            )
-
             # Create enhanced sampling context
             return EnhancedSamplingContext(
                 fastmcp_context=fastmcp_context,
                 tool_name=tool_name,
                 enable_debug=self.enable_debug,
                 resource_manager=resource_manager,
-                history_enhancer=history_enhancer,
                 template_middleware=self.template_middleware,
             )
 
@@ -1959,7 +1780,6 @@ def setup_enhanced_sampling_middleware(
     enable_debug: bool = False,
     target_tags: Optional[List[str]] = None,
     blocked_tools: Optional[List[str]] = None,
-    qdrant_middleware=None,
     template_middleware=None,
     default_enhancement_level: EnhancementLevel = EnhancementLevel.CONTEXTUAL,
     dsl_tool_configs: Optional[Dict[str, "DSLToolConfig"]] = None,
@@ -1975,7 +1795,6 @@ def setup_enhanced_sampling_middleware(
         enable_debug: Enable detailed debug logging
         target_tags: Tags that trigger elicitation enhancement (default: ["gmail", "compose", "elicitation"])
         blocked_tools: List of tool names that cannot use enhanced sampling
-        qdrant_middleware: QdrantUnifiedMiddleware instance for historical context
         template_middleware: Template middleware for macro support
         default_enhancement_level: Default enhancement level for sampling
         dsl_tool_configs: Mapping of tool_name → DSLToolConfig for DSL-aware tools
@@ -2008,7 +1827,6 @@ def setup_enhanced_sampling_middleware(
         enable_debug=enable_debug,
         target_tags=target_tags,
         blocked_tools=blocked_tools,
-        qdrant_middleware=qdrant_middleware,
         template_middleware=template_middleware,
         default_enhancement_level=default_enhancement_level,
         dsl_tool_configs=dsl_tool_configs,

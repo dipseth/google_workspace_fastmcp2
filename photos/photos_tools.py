@@ -10,7 +10,7 @@ from datetime import datetime
 
 from fastmcp import FastMCP
 from googleapiclient.errors import HttpError
-from typing_extensions import Dict, List, Optional
+from typing_extensions import Any, Callable, Dict, List, Optional
 
 from auth.service_helpers import get_injected_service, request_service
 
@@ -30,6 +30,11 @@ from .photos_types import (
 )
 
 logger = setup_logger()
+
+# The API maximums. Always ask for them: a small page can come back empty.
+_ALBUM_PAGE_SIZE = 50
+_MEDIA_PAGE_SIZE = 100
+_MAX_PAGES = 50
 
 
 async def _get_photos_service_with_fallback(user_google_email: str):
@@ -120,6 +125,25 @@ def _format_album(album: Dict) -> str:
     return f'📁 "{title}" | Items: {media_count} | ID: {album.get("id", "Unknown")}'
 
 
+async def _collect_pages(
+    build_request: Callable[[Optional[str]], Any], key: str, limit: int
+) -> List[Dict[str, Any]]:
+    """Read pages until ``limit`` items or the end.
+
+    A Photos page can be short, or even empty, while more pages follow, so one
+    page is never the whole answer.
+    """
+    items: List[Dict[str, Any]] = []
+    token: Optional[str] = None
+    for _ in range(_MAX_PAGES):
+        response = await asyncio.to_thread(build_request(token).execute)
+        items.extend(response.get(key, []))
+        token = response.get("nextPageToken")
+        if not token or len(items) >= limit:
+            break
+    return items[:limit]
+
+
 def setup_photos_tools(mcp: FastMCP) -> None:
     """
     Setup and register all Google Photos tools with the MCP server.
@@ -131,7 +155,7 @@ def setup_photos_tools(mcp: FastMCP) -> None:
 
     @mcp.tool(
         name="list_photos_albums",
-        description="List photo albums from Google Photos that the user has access to",
+        description="List the Google Photos albums this app created. Google does not let apps read other albums.",
         tags={"photos", "albums", "list", "google"},
         annotations={
             "title": "List Google Photos Albums",
@@ -162,14 +186,15 @@ def setup_photos_tools(mcp: FastMCP) -> None:
         try:
             photos_service = await _get_photos_service_with_fallback(user_google_email)
 
-            # Use asyncio.to_thread for the blocking API call
-            albums_request = photos_service.albums().list(
-                pageSize=min(max_results, 50),  # Photos API max is 50
-                excludeNonAppCreatedData=exclude_non_app_created,
+            items = await _collect_pages(
+                lambda token: photos_service.albums().list(
+                    pageSize=_ALBUM_PAGE_SIZE,
+                    pageToken=token,
+                    excludeNonAppCreatedData=exclude_non_app_created,
+                ),
+                "albums",
+                max_results,
             )
-            albums_response = await asyncio.to_thread(albums_request.execute)
-
-            items = albums_response.get("albums", [])
 
             # Convert to structured format
             albums: List[AlbumInfo] = []
@@ -300,9 +325,7 @@ def setup_photos_tools(mcp: FastMCP) -> None:
                 filters["dateFilter"] = date_filter
 
             # Build search request
-            search_body = {
-                "pageSize": min(max_results, 100),  # Photos API max is 100
-            }
+            search_body: Dict[str, Any] = {"pageSize": _MEDIA_PAGE_SIZE}
 
             if album_id:
                 search_body["albumId"] = album_id
@@ -310,10 +333,13 @@ def setup_photos_tools(mcp: FastMCP) -> None:
             if filters:
                 search_body["filters"] = filters
 
-            search_request = photos_service.mediaItems().search(body=search_body)
-            search_response = await asyncio.to_thread(search_request.execute)
-
-            media_items = search_response.get("mediaItems", [])
+            media_items = await _collect_pages(
+                lambda token: photos_service.mediaItems().search(
+                    body={**search_body, "pageToken": token} if token else search_body
+                ),
+                "mediaItems",
+                max_results,
+            )
 
             # Convert to PhotoInfo objects
             photos: List[PhotoInfo] = []
@@ -389,7 +415,7 @@ def setup_photos_tools(mcp: FastMCP) -> None:
         name="list_album_photos",
         description=(
             "List every photo in one Google Photos album, unfiltered.\n"
-            "Use when: you have an album_id and want its full contents. To filter within an album, use search_photos with album_id; for library-wide search, use photos_smart_search.\n"
+            "Use when: you have an album_id and want its full contents. To filter within an album, use search_photos with album_id; to search across albums, use photos_smart_search.\n"
             "Behavior: read-only.\n"
             "Returns: photos with metadata and URLs, capped at max_results (default 50). Errors: unknown album_id or missing Photos auth."
         ),
@@ -423,12 +449,14 @@ def setup_photos_tools(mcp: FastMCP) -> None:
         try:
             photos_service = await _get_photos_service_with_fallback(user_google_email)
 
-            search_body = {"albumId": album_id, "pageSize": min(max_results, 100)}
-
-            search_request = photos_service.mediaItems().search(body=search_body)
-            search_response = await asyncio.to_thread(search_request.execute)
-
-            items = search_response.get("mediaItems", [])
+            search_body = {"albumId": album_id, "pageSize": _MEDIA_PAGE_SIZE}
+            items = await _collect_pages(
+                lambda token: photos_service.mediaItems().search(
+                    body={**search_body, "pageToken": token} if token else search_body
+                ),
+                "mediaItems",
+                max_results,
+            )
 
             # Convert to structured format
             photos: List[PhotoInfo] = []
@@ -738,9 +766,13 @@ def setup_photos_tools(mcp: FastMCP) -> None:
             photos_service = await _get_photos_service_with_fallback(user_google_email)
 
             # Get albums count
-            albums_request = photos_service.albums().list(pageSize=50)
-            albums_response = await asyncio.to_thread(albums_request.execute)
-            albums_raw = albums_response.get("albums", [])
+            albums_raw = await _collect_pages(
+                lambda token: photos_service.albums().list(
+                    pageSize=_ALBUM_PAGE_SIZE, pageToken=token
+                ),
+                "albums",
+                _MAX_PAGES * _ALBUM_PAGE_SIZE,
+            )
             album_count = len(albums_raw)
 
             # Get recent photos to estimate library size

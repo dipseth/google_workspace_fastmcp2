@@ -935,16 +935,11 @@ def setup_forms_tools(mcp: FastMCP) -> None:
             # Get the Forms service via middleware injection
             forms_service = await _get_forms_service_with_fallback(user_google_email)
 
-            # Build the initial form data - include title and documentTitle on creation
+            # documentTitle is the file's name in Drive. It can only be set on
+            # creation, and without one the file is called "Untitled form".
             form_data = {
-                "info": {
-                    "title": title,
-                }
+                "info": {"title": title, "documentTitle": document_title or title}
             }
-
-            # documentTitle must be set on creation (read-only afterward)
-            if document_title:
-                form_data["info"]["documentTitle"] = document_title
 
             if template_form_id:
                 # A Drive copy is the only way to carry a theme over; the copy's

@@ -14,6 +14,7 @@ Key Features:
 
 import json
 import os
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from fastmcp import Context, FastMCP
@@ -47,6 +48,13 @@ from tools.server_types import (
 )
 
 logger = setup_logger()
+
+
+def _server_version() -> str:
+    try:
+        return version("google-workspace-unlimited")
+    except PackageNotFoundError:
+        return "0.0.0-dev"
 
 
 async def check_oauth_flows_health(google_auth_provider: Optional[Any] = None) -> str:
@@ -307,7 +315,7 @@ async def health_check(
             status=status,
             healthy=healthy,
             serverName=settings.server_name,
-            serverVersion="1.0.0",
+            serverVersion=_server_version(),
             host=settings.server_host,
             port=settings.server_port,
             oauthConfigured=oauth_configured,
@@ -326,7 +334,7 @@ async def health_check(
             status="unhealthy",
             healthy=False,
             serverName=settings.server_name,
-            serverVersion="1.0.0",
+            serverVersion=_server_version(),
             host=settings.server_host,
             port=settings.server_port,
             oauthConfigured=False,
@@ -381,7 +389,7 @@ async def manage_credentials(
 
         if action == "status":
             # Get credential status
-            summary = await auth_middleware.get_credential_summary(email)
+            summary = auth_middleware.get_user_credential_status(email)
             if summary:
                 credential_info = CredentialInfo(
                     storageMode=summary.get("storage_mode", "unknown"),
@@ -409,53 +417,17 @@ async def manage_credentials(
                 )
 
         elif action == "migrate":
-            if not new_storage_mode:
-                return ManageCredentialsResponse(
-                    success=False,
-                    action=action,
-                    email=email,
-                    message="new_storage_mode parameter is required for migration",
-                    error="Missing required parameter: new_storage_mode",
-                )
-
-            try:
-                target_mode = CredentialStorageMode[new_storage_mode.upper()]
-            except KeyError:
-                return ManageCredentialsResponse(
-                    success=False,
-                    action=action,
-                    email=email,
-                    message=f"Invalid storage mode '{new_storage_mode}'",
-                    error=f"Valid options: FILE_PLAINTEXT, FILE_ENCRYPTED, MEMORY_ONLY, MEMORY_WITH_BACKUP",
-                )
-
-            # Get current storage mode before migration
-            current_summary = await auth_middleware.get_credential_summary(email)
-            previous_mode = (
-                current_summary.get("storage_mode") if current_summary else None
+            return ManageCredentialsResponse(
+                success=False,
+                action=action,
+                email=email,
+                message=(
+                    "Credentials cannot be moved between storage modes. To change "
+                    "the mode, the operator sets CREDENTIAL_STORAGE_MODE and restarts "
+                    "the server; each user then signs in again (start_google_auth)."
+                ),
+                error="Not supported",
             )
-
-            # Perform migration
-            success = await auth_middleware.migrate_credentials(email, target_mode)
-            if success:
-                return ManageCredentialsResponse(
-                    success=True,
-                    action=action,
-                    email=email,
-                    previousStorageMode=previous_mode,
-                    newStorageMode=target_mode.value,
-                    message=f"Successfully migrated credentials to {target_mode.value} mode",
-                )
-            else:
-                return ManageCredentialsResponse(
-                    success=False,
-                    action=action,
-                    email=email,
-                    previousStorageMode=previous_mode,
-                    newStorageMode=target_mode.value,
-                    message=f"Failed to migrate credentials to {target_mode.value} mode",
-                    error="Migration operation failed",
-                )
 
         elif action == "summary":
             return ManageCredentialsResponse(
@@ -623,17 +595,17 @@ def setup_server_tools(mcp: FastMCP) -> None:
     @mcp.tool(
         name="manage_credentials",
         description=(
-            "Inspect or change how one user's Google OAuth credentials are stored: 'status' and 'summary' report state, 'migrate' moves between storage modes (FILE_PLAINTEXT, FILE_ENCRYPTED, MEMORY_ONLY, MEMORY_WITH_BACKUP), 'delete' removes stored credentials.\n"
-            "Use when: auditing or changing credential storage. For overall server health, use health_check; to (re)authenticate a user, use start_google_auth.\n"
-            "Behavior: DESTRUCTIVE for action='delete' — the user's stored credentials are permanently removed with no undo, and they must re-run start_google_auth. 'migrate' rewrites credentials into the new mode; MEMORY_ONLY modes do not survive a server restart.\n"
-            "Returns: structured result with the action outcome and current storage mode. Errors: no credentials found for the email; invalid new_storage_mode when action='migrate'."
+            "Report how a user's Google OAuth credentials are stored: 'status' describes one account's stored credentials, 'summary' names the server's storage mode. 'migrate' and 'delete' are accepted but not supported, and change nothing.\n"
+            "Use when: auditing credential storage. For overall server health, use health_check; to (re)authenticate a user, use start_google_auth.\n"
+            "Behavior: read-only. A signed-in user can only ask about their own and linked accounts.\n"
+            "Returns: structured result with the storage mode and, for 'status', where the credentials are and when they last changed. Errors: no credentials found for the email; not your account; action not supported."
         ),
         tags={"credentials", "security", "migration", "management", "storage"},
         annotations={
             "title": "Credential Management",
-            "readOnlyHint": False,
-            "destructiveHint": True,
-            "idempotentHint": False,
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
             "openWorldHint": False,
         },
     )
@@ -688,6 +660,18 @@ def setup_server_tools(mcp: FastMCP) -> None:
                 email="",
                 message="No target account: provide 'email' (or authenticate so user_google_email is injected).",
                 error="Missing email",
+            )
+
+        # AuthMiddleware checks user_google_email but not this tool's own `email`.
+        from auth.user_state import may_manage
+
+        if not may_manage(target_email):
+            return ManageCredentialsResponse(
+                success=False,
+                action=action,
+                email=target_email,
+                message="You can only manage the credentials of your own account.",
+                error="Not your account",
             )
         return await manage_credentials(target_email, action, new_storage_mode)
 

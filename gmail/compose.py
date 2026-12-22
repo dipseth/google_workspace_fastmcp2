@@ -970,7 +970,7 @@ def _build_email_spec_from_dsl(
     Returns:
         EmailSpec ready for rendering
     """
-    from gmail.mjml_types import _BLOCK_TYPE_MAP
+    from gmail.mjml_types import _BLOCK_TYPE_MAP, EmailTheme
     from gmail.mjml_types import Column as EmailColumn
 
     email_params = email_params or {}
@@ -1032,6 +1032,10 @@ def _build_email_spec_from_dsl(
                 return None
         return None
 
+    def _style(item_data: dict, *fields: str) -> dict:
+        """The given style fields that were set, leaving the rest to the model."""
+        return {f: item_data[f] for f in fields if item_data.get(f) is not None}
+
     def _build_block(node, depth: int = 0):
         """Recursively build a block from a DSLNode."""
         class_name = node.component_name
@@ -1055,7 +1059,11 @@ def _build_email_spec_from_dsl(
                     col = _build_block(child, depth + 1)
                     if col is not None:
                         columns.append(col)
-            return _BLOCK_TYPE_MAP["columns"](columns=columns)
+            item_data = _get_item_for_class("ColumnsBlock") or {}
+            return _BLOCK_TYPE_MAP["columns"](
+                columns=columns or item_data.get("columns", []),
+                **_style(item_data, "background_color", "padding"),
+            )
 
         if class_name == "Column":
             # Column children are content blocks
@@ -1071,8 +1079,7 @@ def _build_email_spec_from_dsl(
                 col_blocks = item_data.pop("blocks")
             return EmailColumn(
                 blocks=col_blocks,
-                width=item_data.get("width"),
-                padding=item_data.get("padding", "0"),
+                **_style(item_data, "width", "padding", "background_color"),
             )
 
         # Leaf block — get params from email_params
@@ -1157,6 +1164,7 @@ def _build_email_spec_from_dsl(
         subject=subject,
         preheader=preheader,
         blocks=all_blocks,
+        theme=EmailTheme(**(normalized_params.get("theme") or {})),
     )
 
 
@@ -1686,6 +1694,7 @@ async def send_gmail_message(
                     contentType=content_type,
                     templateApplied=False,
                     error=f"User {response.action}d",
+                    cancelled=True,
                     elicitationRequired=True,
                     recipientsNotAllowed=recipients_not_allowed,
                 )
@@ -1724,6 +1733,7 @@ async def send_gmail_message(
                         contentType=content_type,
                         templateApplied=False,
                         error="User cancelled",
+                        cancelled=True,
                         elicitationRequired=True,
                         recipientsNotAllowed=recipients_not_allowed,
                     )
@@ -3025,6 +3035,7 @@ async def forward_gmail_message(
                     html_preserved=False,
                     userEmail=user_google_email or "",
                     error=f"User {response.action}d",
+                    cancelled=True,
                     elicitationRequired=True,
                     recipientsNotAllowed=recipients_not_allowed,
                 )
@@ -3047,6 +3058,7 @@ async def forward_gmail_message(
                         html_preserved=False,
                         userEmail=user_google_email or "",
                         error="User cancelled",
+                        cancelled=True,
                         elicitationRequired=True,
                         recipientsNotAllowed=recipients_not_allowed,
                     )

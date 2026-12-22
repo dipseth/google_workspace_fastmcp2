@@ -91,9 +91,9 @@ class MacroManager:
             r"{% macro (\w+)\s*\([^}]*?\) %?}", re.MULTILINE | re.DOTALL
         )
 
-        usage_example_pattern = re.compile(
-            r"{#[^#]*MACRO USAGE EXAMPLE:[^#]*{{ (\w+)\([^}]*\) }}[^#]*#}", re.DOTALL
-        )
+        # Arguments may hold dicts and '#' colors, so match up to the closing ") }}".
+        comment_pattern = re.compile(r"{#.*?#}", re.DOTALL)
+        usage_example_pattern = re.compile(r"{{\s*(\w+)\(.*?\)\s*}}", re.DOTALL)
 
         for template_file in template_files:
             try:
@@ -104,18 +104,12 @@ class MacroManager:
                 macro_matches = macro_pattern.findall(template_content)
 
                 # Find usage examples
-                usage_matches = usage_example_pattern.findall(template_content)
                 usage_examples = {}
-
-                # Extract full usage examples from comments
-                for usage_match in usage_matches:
-                    # Find the full usage example line
-                    usage_start = template_content.find(f"{{ {usage_match}(")
-                    if usage_start != -1:
-                        usage_end = template_content.find(" }}", usage_start)
-                        if usage_end != -1:
-                            full_usage = template_content[usage_start : usage_end + 3]
-                            usage_examples[usage_match] = full_usage.strip()
+                for comment in comment_pattern.findall(template_content):
+                    _, marker, example = comment.partition("MACRO USAGE EXAMPLE:")
+                    if marker:
+                        for match in usage_example_pattern.finditer(example):
+                            usage_examples.setdefault(match.group(1), match.group(0))
 
                 is_dynamic = template_file.parent.name == "dynamic"
 

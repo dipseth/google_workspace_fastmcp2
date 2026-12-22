@@ -225,6 +225,10 @@ class DashboardCacheMiddleware(Middleware):
         # Execute the tool normally
         response = await call_next(context)
 
+        # An error is not data to draw, and must not replace the last good result
+        if getattr(response, "is_error", False):
+            return response
+
         # Extract the dict/JSON data from the ToolResult
         try:
             data = self._extract_data(response)

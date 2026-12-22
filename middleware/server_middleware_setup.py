@@ -230,7 +230,6 @@ def setup_all_middleware(
             mcp,
             enable_debug=True,
             target_tags=["gmail", "compose", "elicitation"],
-            qdrant_middleware=None,  # Will be set after Qdrant middleware is initialized
             template_middleware=template_middleware,
             default_enhancement_level=EnhancementLevel.CONTEXTUAL,
             dsl_tool_configs=dsl_configs,
@@ -324,13 +323,6 @@ def setup_all_middleware(
     logger.info("✅ Qdrant unified middleware created (async init via lifespan)")
     logger.info(f"🔧 Qdrant URL: {settings.qdrant_url}")
     logger.info(f"🔧 API Key configured: {bool(settings.qdrant_api_key)}")
-
-    # Connect sampling middleware to Qdrant
-    if sampling_middleware:
-        sampling_middleware.qdrant_middleware = qdrant_middleware
-        logger.info(
-            "🔗 Enhanced Sampling Middleware connected to Qdrant for historical context"
-        )
 
     # ─── 8. Profile Enrichment Middleware ───
     from lifespans import register_profile_middleware
@@ -515,6 +507,13 @@ def setup_all_middleware(
             )
     else:
         logger.info("Redis caching disabled (REDIS_IO_URL_STRING not set)")
+
+    # ─── 15. Tool Outcome Middleware (innermost: must stay last) ───
+    # The history store, dashboards and caches above all need to see a failure
+    # as a failure, so it is marked before any of them handles the result.
+    from middleware.tool_outcome import ToolOutcomeMiddleware
+
+    mcp.add_middleware(ToolOutcomeMiddleware())
 
     return ctx
 

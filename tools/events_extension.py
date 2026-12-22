@@ -132,29 +132,17 @@ def setup_workspace_events(
 async def subscriber_email() -> str:
     """The Google account the current subscription reads.
 
-    A token that names a user reads that user's account and no other; there is
-    no ``user_google_email`` argument to subscribe with. Where the wire carries
-    no per-user identity (a tokenless stdio or legacy deploy, or the shared
-    ``MCP_API_KEY``) the subscription reads the server's authenticated account,
-    which is what a tool does there when ``user_google_email`` is left out.
-
-    A token that names *someone* but carries no email (a GitHub-only principal)
-    is refused: falling back to the server's account would hand that caller a
-    mailbox that is not theirs.
+    There is no ``user_google_email`` argument to subscribe with; see
+    ``acting_email`` for how the account is found and when there is none.
     """
     from fastmcp_events._constants import FORBIDDEN
     from mcp.shared.exceptions import MCPError
 
-    from auth.context import get_user_email_context
-    from auth.user_state import is_shared_key, principal_email, principal_id
+    from auth.user_state import acting_email
 
-    email = principal_email()
+    email = await acting_email()
     if email:
         return email
-    if principal_id() is None or is_shared_key():
-        email = await get_user_email_context()
-        if email:
-            return email.lower().strip()
     raise MCPError(
         code=FORBIDDEN,
         message="This subscription has no Google account to read. Authenticate with Google first.",
